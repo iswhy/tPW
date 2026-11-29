@@ -302,6 +302,7 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
     scaley = ( (c[1] - ylim[0])**2, (c[1] - ylim[1])**2, 0.0 )
     scalez = ( (c[2] - zlim[0])**2, (c[2] - zlim[1])**2, 0.0 )
 
+    
     #==== Build Gaussian moment tensor ====#
     Jn = np.zeros((3,3,3,N+1))
     for i in range(3):
@@ -314,6 +315,7 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
                                                    np.sqrt(exp_scale), N)
                 
 
+    #==== Triple sum of power series coefficients in the Chebyshev polynomials ====#
     c_eye = np.eye(N+1)
     tx = np.zeros((N+1,N+1))
     for i in range(N+1):
@@ -323,11 +325,6 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
     cf_3t = get_sum_ttt(tx, ty, tz)
 
     
-    #---------------------------------
-    def _get_nrow(ii):
-        return 3 if ii==0 else 2
-    #---------------------------------
-
     
     # The the first index of the cc arrays (ccx, ccy, and ccz) below runs from the most negative
     # q value through the most positive q value. If the dependence of cc on q=k2-k1 is viewed as
@@ -346,29 +343,64 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
     #                      ...            ...
     #                 2*nk - 1   +(nk-1)*qint
 
-    #==== ccx array ====#
-    ccx = np.zeros((2*nk[0]-1, 3, N+1), dtype=complex)
-    for i in range(-(nk[0]-1), 1):
-        ccx[i+(nk[0]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[0], qint[0]*i, w, xlim[0], xlim[1],
-                                                               N, lbound, ubound)
-    ccx[nk[0]: , :2 , :] = np.conj(ccx[nk[0]-2::-1 , :2 , :])
-    ccx_q = np.linspace(-(nk[0]-1)*qint[0], +(nk[0]-1)*qint[0], 2*nk[0]-1)
 
-    #==== ccy array ====#
-    ccy = np.zeros((2*nk[1]-1, 3, N+1), dtype=complex)
-    for i in range(-(nk[1]-1), 1):
-        ccy[i+(nk[1]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[1], qint[1]*i, w, ylim[0], ylim[1],
-                                                               N, lbound, ubound)
-    ccy[nk[1]: , :2 , :] = np.conj(ccy[nk[1]-2::-1 , :2 , :])
-    ccy_q = np.linspace(-(nk[1]-1)*qint[1], +(nk[1]-1)*qint[1], 2*nk[1]-1)
+    #---------------------------------
+    def _get_nrow(ii):
+        return 3 if ii==0 else 2
+    #---------------------------------
 
-    #==== ccz array ====#
-    ccz = np.zeros((2*nk[2]-1, 3, N+1), dtype=complex)
-    for i in range(-(nk[2]-1), 1):
-        ccz[i+(nk[2]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[2], qint[2]*i, w, zlim[0], zlim[1],
-                                                               N, lbound, ubound)
-    ccz[nk[2]: , :2 , :] = np.conj(ccz[nk[2]-2::-1 , :2 , :])
-    ccz_q = np.linspace(-(nk[2]-1)*qint[2], +(nk[2]-1)*qint[2], 2*nk[2]-1)
+
+    #--------------------------------------------------------------------
+    def _get_cc_q(c_, xL, xR, dq, numk):
+        cc_q = np.zeros(2*numk-1)
+        cc = np.zeros((2*numk-1, 3, N+1), dtype=complex)
+        for i in range(numk):
+            cc_q[i] = -i * dq
+            cc[i, :_get_nrow(i), :] = get_coeff_LR_cb(c_, -i*dq, w, xL, xR, N, lbound, ubound)
+        cc_q[numk:] = -cc_q[numk-1:0:-1].copy()
+        cc[numk:, :2, :] = np.conj(cc[numk-1:0:-1, :2, :])
+
+        return cc_q, cc
+    #--------------------------------------------------------------------
+
+    ccx_q, ccx = _get_cc_q(c[0], xlim[0], xlim[1], qint[0], nk[0])
+    ccy_q, ccy = _get_cc_q(c[1], ylim[0], ylim[1], qint[1], nk[1])
+    ccz_q, ccz = _get_cc_q(c[2], zlim[0], zlim[1], qint[2], nk[2])
+
+
+
+    #old ccx = np.zeros((2*nk[0]-1, 3, N+1), dtype=complex)
+    #old for i in range(nk[0]):
+    #old     ccx_q[i] = -i * qint[0]
+    #old     ccx[i, :_get_nrow(i), :] = get_coeff_LR_cb(c[0], -i*qint[0], w, xlim[0], xlim[1],
+    #old                                                N, lbound, ubound)
+    #old ccx_q[nk[0]:] = -ccx_q[nk[0]-1:0:-1].copy()
+    #old ccx[nk[0]:, :2, :] = np.conj(ccx[nk[0]-1:0:-1, :2, :])
+    #old 
+    #old 
+    #old #==== ccx array ====#
+    #old ccx = np.zeros((2*nk[0]-1, 3, N+1), dtype=complex)
+    #old for i in range(-(nk[0]-1), 1):
+    #old     ccx[i+(nk[0]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[0], qint[0]*i, w, xlim[0], xlim[1],
+    #old                                                            N, lbound, ubound)
+    #old ccx[nk[0]: , :2 , :] = np.conj(ccx[nk[0]-2::-1 , :2 , :])
+    #old ccx_q = np.linspace(-(nk[0]-1)*qint[0], +(nk[0]-1)*qint[0], 2*nk[0]-1)
+    #old 
+    #old #==== ccy array ====#
+    #old ccy = np.zeros((2*nk[1]-1, 3, N+1), dtype=complex)
+    #old for i in range(-(nk[1]-1), 1):
+    #old     ccy[i+(nk[1]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[1], qint[1]*i, w, ylim[0], ylim[1],
+    #old                                                            N, lbound, ubound)
+    #old ccy[nk[1]: , :2 , :] = np.conj(ccy[nk[1]-2::-1 , :2 , :])
+    #old ccy_q = np.linspace(-(nk[1]-1)*qint[1], +(nk[1]-1)*qint[1], 2*nk[1]-1)
+    #old 
+    #old #==== ccz array ====#
+    #old ccz = np.zeros((2*nk[2]-1, 3, N+1), dtype=complex)
+    #old for i in range(-(nk[2]-1), 1):
+    #old     ccz[i+(nk[2]-1) , :_get_nrow(i) , :] = get_coeff_LR_cb(c[2], qint[2]*i, w, zlim[0], zlim[1],
+    #old                                                            N, lbound, ubound)
+    #old ccz[nk[2]: , :2 , :] = np.conj(ccz[nk[2]-2::-1 , :2 , :])
+    #old ccz_q = np.linspace(-(nk[2]-1)*qint[2], +(nk[2]-1)*qint[2], 2*nk[2]-1)
 
 
     #-----------------------------------------
@@ -379,9 +411,9 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
         '''
         assert i_ >= 0 and i_ <= nM_-1
         if i_ <= nk_-1:
-            iq_ = i_ + nk_ - 1
+            iq_ = i_
         elif i_ >= nM_ - nk_ + 1:
-            iq_ = i_ - (nM_ - nk_ + 1)
+            iq_ = i_ - (nM_ - 2*nk_ + 1)
         else:
             iq_ = None          # Padding elements
         return iq_
@@ -396,13 +428,15 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
     Cr = np.zeros(nM, dtype=complex)
     for i in range(nM[0]):
         iq = _get_cc_id(i, nk[0], nM[0])
-        zero_qx = abs(ccx_q[iq]) < 1E-12
+        zero_qx = iq == 0   # zero q component corresponds to the first index of cc_q, see _get_cc_q above
+
         for j in range(nM[1]):
             jq = _get_cc_id(j, nk[1], nM[1])
-            zero_qy = abs(ccy_q[jq]) < 1E-12
+            zero_qy = jq == 0
+
             for k in range(nM[2]):
                 kq = _get_cc_id(k, nk[2], nM[2])
-                zero_qz = abs(ccz_q[kq]) < 1E-12
+                zero_qz = kq == 0
 
                 if all([idq is not None for idq in (iq,jq,kq)]):
                     q = np.array([ccx_q[iq], ccy_q[jq], ccz_q[kq]])
@@ -424,6 +458,7 @@ def calc_vnuc_circulant(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, N, lbound=0.0,
 
     if verb >= 1:
         print('Chebyshev elapsed time = %.3f s' % (time.time() - time0), flush=True)
+        
     return Cr
 #===============================================================
 
@@ -438,12 +473,6 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
       Otherwise, this contribution is set to zero. The case of larget=False is mainly used for
       debugging.
     '''
-    
-    #---------------------------------
-    def _get_nrow(ii):
-        return 3 if ii==0 else 2
-    #---------------------------------
-
     
     # The the first index of the cc arrays (ccx, ccy, and ccz) below runs from the most negative
     # q value through the most positive q value. If the dependence of cc on q=k2-k1 is viewed as
@@ -462,9 +491,17 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
     #                      ...            ...
     #                 2*nk - 1   +(nk-1)*qint
 
-    ccx_q = np.linspace(-(nk[0]-1)*qint[0], +(nk[0]-1)*qint[0], 2*nk[0]-1)
-    ccy_q = np.linspace(-(nk[1]-1)*qint[1], +(nk[1]-1)*qint[1], 2*nk[1]-1)
-    ccz_q = np.linspace(-(nk[2]-1)*qint[2], +(nk[2]-1)*qint[2], 2*nk[2]-1)
+    #OLD ccx_q = np.linspace(-(nk[0]-1)*qint[0], +(nk[0]-1)*qint[0], 2*nk[0]-1)
+    #OLD ccy_q = np.linspace(-(nk[1]-1)*qint[1], +(nk[1]-1)*qint[1], 2*nk[1]-1)
+    #OLD ccz_q = np.linspace(-(nk[2]-1)*qint[2], +(nk[2]-1)*qint[2], 2*nk[2]-1)
+
+    ccx_q = np.hstack((np.linspace(                 0, -(nk[0]-1)*qint[0],   nk[0]),
+                       np.linspace(+(nk[0]-1)*qint[0],            qint[0], nk[0]-1)))
+    ccy_q = np.hstack((np.linspace(                 0, -(nk[1]-1)*qint[1],   nk[1]),
+                       np.linspace(+(nk[1]-1)*qint[1],            qint[1], nk[1]-1)))
+    ccz_q = np.hstack((np.linspace(                 0, -(nk[2]-1)*qint[2],   nk[2]),
+                       np.linspace(+(nk[2]-1)*qint[2],            qint[2], nk[2]-1)))
+
 
 
     #-----------------------------------------
@@ -475,9 +512,9 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
         '''
         assert i_ >= 0 and i_ <= nM_-1
         if i_ <= nk_-1:
-            iq_ = i_ + nk_ - 1
+            iq_ = i_
         elif i_ >= nM_ - nk_ + 1:
-            iq_ = i_ - (nM_ - nk_ + 1)
+            iq_ = i_ - (nM_ - 2*nk_ + 1)
         else:
             iq_ = None          # Padding elements
         return iq_
@@ -491,13 +528,15 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
     Cr = np.zeros(nM, dtype=complex)
     for i in range(nM[0]):
         iq = _get_cc_id(i, nk[0], nM[0])
-        zero_qx = abs(ccx_q[iq]) < 1E-12
+        zero_qx = iq == 0    # zero q component corresponds to the first index of cc_q, see above
+        
         for j in range(nM[1]):
             jq = _get_cc_id(j, nk[1], nM[1])
-            zero_qy = abs(ccy_q[jq]) < 1E-12
+            zero_qy = jq == 0
+            
             for k in range(nM[2]):
                 kq = _get_cc_id(k, nk[2], nM[2])
-                zero_qz = abs(ccz_q[kq]) < 1E-12
+                zero_qz = kq == 0 
 
                 if all([idq is not None for idq in (iq,jq,kq)]):
                     q = np.array([ccx_q[iq], ccy_q[jq], ccz_q[kq]])
@@ -537,7 +576,7 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
 
 
 #=====================================================================
-def matvec_3d_toeplitz(FCr, x, N_dims):
+def matvec_3d_toeplitz(Cr, x, N_dims):
 
     """
     Computes T @ x for a 3-level block-Toeplitz matrix using 3D FFT.
@@ -547,14 +586,22 @@ def matvec_3d_toeplitz(FCr, x, N_dims):
     """
     
     N1, N2, N3 = N_dims
-    M1, M2, M3 = FCr.shape
-  
-    X = np.asarray(x, dtype=np.complex128).reshape((N1, N2, N3))
-    X_pad = np.zeros((M1, M2, M3), dtype=np.complex128)
-    X_pad[:N1, :N2, :N3] = X
-  
-    #Y_pad = np.fft.ifftn(np.fft.fftn(c) * np.fft.fftn(X_pad))
-    Y_pad = np.fft.ifftn(FCr * np.fft.fftn(X_pad))
+    M1, M2, M3 = Cr.shape
 
-    return Y_pad[:N1, :N2, :N3].reshape(-1)
+    
+    FCr = np.fft.fftn(Cr)
+    xT = np.atleast_2d(x).T
+    y = np.zeros(xT.shape, dtype=complex)
+
+    for i in range(x.shape[1]):
+        XT = np.asarray(xT[i,:], dtype=np.complex128).reshape((N1, N2, N3))
+        XT_pad = np.zeros((M1, M2, M3), dtype=np.complex128)
+        XT_pad[:N1, :N2, :N3] = XT
+  
+        #Y_pad = np.fft.ifftn(np.fft.fftn(c) * np.fft.fftn(X_pad))
+        Y_pad = np.fft.ifftn(FCr * np.fft.fftn(XT_pad))
+
+        y[i,:] = Y_pad[:N1, :N2, :N3].reshape(-1)
+
+    return y.T
 #=====================================================================

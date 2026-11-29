@@ -43,8 +43,8 @@ max_error_i = np.max(np.abs(error.imag))
 max_r_id = np.argmax(np.abs(error.real))
 max_i_id = np.argmax(np.abs(error.imag))
 print(f'Absolute errors (r,i) = {max_error_r:.5e}  {max_error_i:.5e}')
-print(f'Cr at max error (r,i) = {Cr.real[~padded][max_r_id]:.10e}  {Cr.imag[~padded][max_i_id]:.10e}')
-print(f'Cr_ref at max error (r,i) = {Cr_ref.real[~padded][max_r_id]:.10e}  {Cr_ref.imag[~padded][max_i_id]:.10e}')
+print(f'Cr and Cr_ref at max real part error = {Cr.real[~padded][max_r_id]:.10e}  {Cr_ref.real[~padded][max_r_id]:.10e}')
+print(f'Cr and Cr_ref at max imag part error = {Cr.imag[~padded][max_i_id]:.10e}  {Cr_ref.imag[~padded][max_i_id]:.10e}')
 
 
 rel_error_r = error.real / ((Cr+Cr_ref)[~padded]/2).real

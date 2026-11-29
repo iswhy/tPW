@@ -531,26 +531,6 @@ def get_vnuc_cross(mol, pw_k, xlim, ylim, zlim, w):
 
 
 #============================================================
-def get_vnuc_tpw(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=0.0,
-                 nu=4, nu0=6, nfactor=1.0, rtol0=1e-10, atol0=1e-10, larget=True):
-
-
-    nkx = len(kxvec)
-    nky = len(kyvec)
-    nkz = len(kzvec)
-
-    V = np.zeros((nkx*nky*nkz, nkx*nky*nkz), dtype=complex)
-    for i in range(mol.natm):
-        c = mol.atom_coord(i)
-        Zn = mol.atom_charge(i)
-        V += get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=0.0,
-                              nu=4, nu0=6, nfactor=1.0, rtol0=1e-10, atol0=1e-10, larget=True)
-    
-    return V
-#============================================================
-
-
-#============================================================
 def get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=0.0, 
                      nu=4, nu0=6, nfactor=1.0, rtol0=1e-10, atol0=1e-10, larget=True):
 
@@ -599,7 +579,7 @@ def get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=
             for k1, kz1 in enumerate(kzvec):
                 I1 = i1*nky*nkz + j1*nkz + k1
 
-                print(i1,j1,k1)
+                print(i1,j1,k1, flush=True)
                 for i2, kx2 in enumerate(kxvec):
                     for j2, ky2 in enumerate(kyvec):
                         for k2, kz2 in enumerate(kzvec):
@@ -629,12 +609,48 @@ def get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=
                                 V[I1, I2] = prefactor * (larget_part + smallt_part)
                                 V[I2, I1] = np.conj(V[I1,I2])
 
+    for i in range(2*nkx-1):
+        for j in range(2*nky-1):
+            for k in range(2*nkz-1):
+
+                for K1 in range(nK):
+                    V[K1, K1] = V[k1, k1]
+
+            for J1 in range(nJ):
+                V[J1:J2, J1:J2] = V[j1:j2, j1:j2]
+
+
+        for I1 in range(nI):
+            V[I1:I2, I1:I2] = V[i1:i2, i1:i2]
     return V
 #============================================================
 
 
 #============================================================
-def get_vnuc(mol, pw_k, xlim, ylim, zlim, w, cf=None):
+def get_vnuc_tpw(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, nu=4, nu0=6, 
+                 rtol0=1E-10, atol0=1E-10):
+
+
+    Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
+    nkx = len(kxvec)
+    nky = len(kyvec)
+    nkz = len(kzvec)
+
+    V = np.zeros((nkx*nky*nkz, nkx*nky*nkz), dtype=complex)
+    for i in range(mol.natm):
+        c = mol.atom_coord(i)
+        Zn = mol.atom_charge(i)
+        V += get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=0.0,
+                              nu=nu, nu0=nu0, nfactor=Volume, rtol0=rtol0, atol0=atol0,
+                              larget=True)
+    
+    return V
+#============================================================
+
+
+#============================================================
+def get_vnuc(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf=None, Napp=10, nu=4, nu0=6, 
+             rtol0=1E-10, atol0=1E-10):
     '''
     Computes the nuclear attraction matrix among AOs+tPWs.
 
@@ -656,8 +672,8 @@ def get_vnuc(mol, pw_k, xlim, ylim, zlim, w, cf=None):
     '''
 
     nao = mol.nao
-    nk = len(pw_k)
-    nb = nao + nk
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+    nb = nao + len(pw_k)
     V = np.zeros((nb,nb), dtype=complex)
 
     V[:nao, :nao] = mol.intor('int1e_nuc_sph')
@@ -665,7 +681,8 @@ def get_vnuc(mol, pw_k, xlim, ylim, zlim, w, cf=None):
     V[:nao, nao:] = get_vnuc_cross(mol, pw_k, xlim, ylim, zlim, w)
     V[nao:, :nao] = V[:nao, nao:].conj().T
 
-    #V[nao:, nao:] = get_vnuc_tpw()
+    V[nao:, nao:] = get_vnuc_tpw(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, Napp,
+                                 nu=nu, nu0=nu0, rtol0=rtol0, atol0=atol0)
 
     if cf is not None:
         return MO_transform(V, cf)
@@ -1253,6 +1270,7 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         Sy_diag = np.diag(Sy)
         Sz_diag = np.diag(Sz)
 
+        #==== Norm of the projected PWs ====#
         norm = np.kron(np.kron(Sx_diag, Sy_diag), Sz_diag) - \
             np.einsum('ij,ij->j', S_cross.conj(), S_cross)
         norm = np.sqrt(norm.real)
@@ -1263,6 +1281,7 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         vout += - S_cross.conj().T @ (S_cross @ (vin/norm))
         vout /= norm       # Full-normalization
 
+        #==== Substract I from S_proj_norm ====#
         vout -= vin
         
         return vout
