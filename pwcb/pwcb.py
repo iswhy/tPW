@@ -590,12 +590,17 @@ def matvec_3d_toeplitz(Cr, x, N_dims):
 
     
     FCr = np.fft.fftn(Cr)
-    xT = np.atleast_2d(x).T
+    if x.ndim == 1:
+        xT = np.atleast_2d(x)
+        ncols = 1
+    else:
+        xT = x.T
+        ncols = xT.shape[0]
+    XT_pad = np.zeros((M1, M2, M3), dtype=np.complex128)
     y = np.zeros(xT.shape, dtype=complex)
-
-    for i in range(x.shape[1]):
+    
+    for i in range(ncols):
         XT = np.asarray(xT[i,:], dtype=np.complex128).reshape((N1, N2, N3))
-        XT_pad = np.zeros((M1, M2, M3), dtype=np.complex128)
         XT_pad[:N1, :N2, :N3] = XT
   
         #Y_pad = np.fft.ifftn(np.fft.fftn(c) * np.fft.fftn(X_pad))

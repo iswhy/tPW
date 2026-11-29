@@ -65,9 +65,35 @@ def mvmul_block(vin, amol, across, atpw:tuple):
     vout1 += across @ vin[nmo:]
 
     vout2 = across.conj().T @ vin[:nmo]
-    vout2 += apply_3kron(atpw[0], atpw[1], atpw[2], vin[nmo:])
+    if vin.ndim == 1:
+        vout2 += apply_3kron(atpw[0], atpw[1], atpw[2], vin[nmo:])
+    else:
+        vin_ = vin[nmo:,:].T.copy()        # If vin is 2D, columns of vin[nmo:] are stored in rows of vin_.
+        for i in range(vin.shape[1]):
+            vout2[:,i] += apply_3kron(atpw[0], atpw[1], atpw[2], vin_[i,:])
+
+    if vin.ndim == 1:
+        return np.hstack((vout1.ravel(), vout2.ravel()))
+    else:
+        return np.vstack((vout1, vout2))
+#============================================================
+
+
+#============================================================
+def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
+
+    nmo = amol.shape[1]
+
+    vout1 = amol @ vin[:nmo]
+    vout1 += across @ vin[nmo:]
+
+    vout2 = across.conj().T @ vin[:nmo]
+    vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
     
-    return np.hstack((vout1.ravel(), vout2.ravel()))
+    if vin.ndim == 1:
+        return np.hstack((vout1.ravel(), vout2.ravel()))
+    else:
+        return np.vstack((vout1, vout2))
 #============================================================
 
 
@@ -78,6 +104,20 @@ def expec_block(cf, amol, across, atpw:tuple):
         expec[i] = np.vdot(cf[:,i], mvmul_block(cf[:,i], amol, across, atpw))
 
     return expec
+#============================================================
+
+
+#============================================================
+def transform_block(cf, amol, across, atpw:tuple):
+
+    return cf.conj().T @ mvmul_block(cf, amol, across, atpw)
+#============================================================
+
+
+#============================================================
+def transform_block_toeplitz(cf, amol, across, acirc, ndims):
+
+    return cf.conj().T @ mvmul_block_toeplitz(cf, amol, across, acirc, ndims)
 #============================================================
 
 
