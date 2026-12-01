@@ -1,6 +1,7 @@
 import numpy as np
 import scipy
-
+import tPW.tpw as tpw
+import tPW.pwcb.pwcb as pwcb
 
 
 #=============================================================
@@ -55,11 +56,15 @@ def step_lanczos(H, vin, dt, tol=1E-6, m=10):
 #=============================================================
 
 
-def evolve():
+#=============================================================
+def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rtol=1e-13, atol=1e-13, 
+           rtol0=1e-10, atol0=1e-10):
 
-    Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
-    Sy = ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
-    Sz = ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
+    pw_k = tpw.assemble_ks(kxvec, kyvec, kzvec)
+    
+    Sx = tpw.ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
+    Sy = tpw.ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
+    Sz = tpw.ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
 
     Sx_ = np.sum(Sx, axis=0)
     Sy_ = np.sum(Sy, axis=0)
@@ -67,17 +72,25 @@ def evolve():
     
     #------------------------------------------------------------------------
     def _get_transformed_kin():
+        #==== Calculates <AO|T|AO> and <AO|T|tPW> ====#
         Tmol = - np.array( [mol.intor('int1e_ipipovlp', comp=9).reshape(3, 3, nao, nao)[i,i,:,:]
                             for i in range(3)] ) / 2
         Tcross = tpw.get_kin_cross_cart(mol, pw_k, xlim, ylim, zlim, w)
-        
-        Tx_tpw = kin_tpw_1d(kxvec, w, Sreg=Sx)
-        Ty_tpw = kin_tpw_1d(kyvec, w, Sreg=Sy)
-        Tz_tpw = kin_tpw_1d(kzvec, w, Sreg=Sz)
-        
+
+        #==== Transforms to <MO|T|MO> and <MO|T|tPW> ====# 
+        for i in range(3):
+            Tmol[i,:,:] = cf_mo.T @ Tmol[i,:,:] @ cf_mo
+            Tcross[i,:,:] = cf_mo.T @ Tcross[i,:,:]
+
+        #==== Calculates <tPW_i|T_i|tPW_i> for i=x,y,z ====#
+        Tx_tpw = tpw.kin_tpw_1d(kxvec, w, Sreg=Sx)
+        Ty_tpw = tpw.kin_tpw_1d(kyvec, w, Sreg=Sy)
+        Tz_tpw = tpw.kin_tpw_1d(kzvec, w, Sreg=Sz)
         Ttpw = ((Tx_tpw, Sy_, Sz_),
                 (Sx_, Ty_tpw, Sz_),
                 (Sx_, Sy_, Tz_tpw))
+
+        #==== Calculates final T in cf_b rep. ====#
         T = np.zeros((cf_b.shape[1],cf_b.shape[1]), dtype=complex)
         for i in range(3):
             T += tpw.transform_block(cf_b, Tmol[i], Tcross[i], Ttpw[i])
@@ -87,8 +100,16 @@ def evolve():
 
     #------------------------------------------------------------------------
     def _get_transformed_vnuc():
+        #==== Calculates <AO|V|AO> and <AO|V|tPW> ====#
         Vmol = mol.intor('int1e_nuc_sph')
         Vcross = tpw.get_vnuc_cross(mol, pw_k, xlim, ylim, zlim, w)
+
+        #==== Transforms to <MO|V|MO> and <MO|V|tPW> ====# 
+        for i in range(3):
+            Vmol = cf_mo.T @ Vmol @ cf_mo
+            Vcross = cf_mo.T @ Vcross
+
+        #==== Calculates <tPW|V|tPW> ====#
         nks = (len(kxvec), len(kyvec), len(kzvec))
         Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
         qint = (kxvec[1]-kxvec[0],
@@ -99,14 +120,34 @@ def evolve():
         ctr = mol.atom_coord(0)
         Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
                                             nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+        
         return tpw.transform_block_toeplitz(cf_b, Vmol, Vcross, Vcirc, nks)
     #------------------------------------------------------------------------
 
     #------------------------------------------------------------------------
     def _get_transformed_dip():
-        #Dmol =
-        Dcross = tpw.get_dipole_cross(mol, pw_k, xlim, ylim, zlim, w):
-        D = transform_block(cf_b, Dmol, Dcross, Dtpw)
+        #==== Calculates <AO|D|AO> and <AO|D|tPW> ====#
+        Dmol = mol.intor('int1e_r_sph', comp=3)
+        Dcross = tpw.get_dip_cross(mol, pw_k, xlim, ylim, zlim, w)
+
+        #==== Transforms to <MO|D|MO> and <MO|D|tPW> ====# 
+        for i in range(3):
+            Dmol[i,:,:] = cf_mo.T @ Dmol[i,:,:] @ cf_mo
+            Dcross[i,:,:] = cf_mo.T @ Dcross[i,:,:]
+
+        #==== Calculates <tPW_i|D_i|tPW_i> for i=x,y,z ====#
+        Dx_tpw = tpw.dip_tpw_1d(kxvec, w, Sreg=Sx)
+        Dy_tpw = tpw.dip_tpw_1d(kyvec, w, Sreg=Sy)
+        Dz_tpw = tpw.dip_tpw_1d(kzvec, w, Sreg=Sz)
+        Dtpw = ((Dx_tpw, Sy_, Sz_),
+                (Sx_, Dy_tpw, Sz_),
+                (Sx_, Sy_, Dz_tpw))
+
+        #==== Calculates final D in cf_b rep. ====#
+        D = np.zeros((3,cf_b.shape[1],cf_b.shape[1]), dtype=complex)
+        for i in range(3):
+            D[i,:,:] = tpw.transform_block(cf_b, Dmol[i], Dcross[i], Dtpw[i])
+            
         return D
     #------------------------------------------------------------------------
 
@@ -115,9 +156,9 @@ def evolve():
     V = _get_transformed_vnuc()
     D = _get_transformed_dip()
 
-    for i in range():
-        H = T + V + 
-    
-    
+    #for i in range():
+    #    H = T + V + 
+    #    cccc = step_lanczos()
 
-        cccc = step_lanczos()
+    return
+#=============================================================
