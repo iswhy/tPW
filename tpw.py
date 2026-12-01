@@ -59,6 +59,24 @@ def get_phase_ref(v, tol=1E-13):
 #============================================================
 def mvmul_block(vin, amol, across, atpw:tuple):
 
+    '''
+    Performs matrix vector multiplication Av block-by-block in which the upper left block
+    of A contains <MO|MO>, the upper right and lower left blocks contain <MO|tPW> and
+    <tPW|MO>, respectively, and the bottom right block contains <tPW|tPW>. The <tPW|tPW>
+    block is given by the tensor product of the three Cartesian factors associated with the
+    corresponding Cartesian parts of the tPW. v can have multiple vectors stored in its
+    columns.
+
+    vin:
+      Input vector(s).
+    amol:
+      The <MO|MO> (upper left) block.
+    across:
+      The <MO|tPW> (upper right) block.
+    atpw:
+      A tuple containing the three Cartesian factors making up the <tPW|tPW> (bottom right) block.
+    '''
+
     nmo = amol.shape[1]
 
     vout1 = amol @ vin[:nmo]
@@ -82,6 +100,25 @@ def mvmul_block(vin, amol, across, atpw:tuple):
 #============================================================
 def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
 
+    '''
+    Performs matrix vector multiplication Av block-by-block in which the upper left block
+    of A contains <MO|MO>, the upper right and lower left blocks contain <MO|tPW> and
+    <tPW|MO>, respectively, and the bottom right block contains <tPW|tPW>. The <tPW|tPW>
+    block has a Toeplitz structure. v can have multiple vectors stored in its columns.
+
+    vin:
+      Input vector(s).
+    amol:
+      The <MO|MO> (upper left) block.
+    across:
+      The <MO|tPW> (upper right) block.
+    acirc:
+      The 3-level block circulant matrix of the <tPW|tPW> (bottom right) block.
+    ndims:
+      A tuple containing the sizes of the x, y, and z dimensions of the tPW. Their product
+      gives the total number of tPWs.
+    '''
+    
     nmo = amol.shape[1]
 
     vout1 = amol @ vin[:nmo]
@@ -193,6 +230,38 @@ def kin_tpw_1d(kvec, w, *, Sreg=None, xl=None, xr=None):
         np.outer(kvec, kvec) * Sreg[1] + \
         np.outer(-1/2/w-1j*kvec, -1/2/w+1j*kvec) * Sreg[2]
     return T / 2
+#============================================================
+
+
+#============================================================
+def dip_tpw_1d(kvec, w, *, Sreg=None, xl=None, xr=None):
+
+    if Sreg is None:
+        if all([var is not None for var in (xl, xr, w)]):
+            Sreg = ovlp_tpw_1d(kvec, xl, xr, w)
+        else:
+            raise ValueError('dip_tpw_1d: If Sreg is not given or is None, all of xl, ' +
+                             'xr, and w must be given.')
+
+    normsq = xr - xl + 2*w
+    dip = np.zeros((len(kvec),len(kvec)), dtype=complex)
+    for i, k1 in enumerate(kvec):
+        for j, k2 in enumerate(kvec[:i+1]):
+            q = k2 - k1
+            if i != j:
+                a1 = 1 / (1/w + 1j*q)
+                a2 = 1 / (-1/w + 1j*q)
+                b = 1 / (1j*q)
+                dip[i,j] = \
+                    (xl * np.exp(1j*q*xl) * (a1-b) - \
+                     xr * np.exp(1j*q*xr) * (a2-b)) / normsq
+                dip[i,j] -= a1*Sreg[0][i,j] + b*Sreg[1][i,j] + a2*Sreg[2][i,j]
+                dip[j,i] = dip[i,j].conj()
+            else:
+                dip[i,i] = (w*(xl+xr) + 0.5*(xr**2-xl**2)) / normsq
+                dip[i,i] += w*(Sreg[2][i,i] - Sreg[0][i,i])
+                 
+    return dip
 #============================================================
 
 
@@ -875,7 +944,7 @@ def get_momentum_tpw(kxvec, kyvec, kzvec, xlim, ylim, zlim, w, S_tpw=None):
 #============================================================
 def get_momentum(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, S_tpw=None, cf=None):
     '''
-    Computes the momentum matrix among AOs+tPWs.
+    Computes the momentum matrices among AOs+tPWs.
 
     mol:
       PySCF mole object.
@@ -916,7 +985,7 @@ def get_momentum(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, S_tpw=None, cf=N
 
 
 #============================================================
-def get_dipole_cross(mol, pw_k, xlim, ylim, zlim, w):
+def get_dip_cross(mol, pw_k, xlim, ylim, zlim, w):
     '''
     Compute the AO-PW overlap ``<G_a|d|P_k>`` matrix for d=x,y,z.
 
@@ -941,6 +1010,95 @@ def get_dipole_cross(mol, pw_k, xlim, ylim, zlim, w):
         with aopw_xn.prepare(mol) as opt:
             #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
             return aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / np.sqrt(Volume)
+#============================================================
+
+
+#============================================================
+def get_dip_tpw(kxvec, kyvec, kzvec, xlim, ylim, zlim, w, Sx=None, Sy=None, Sz=None):
+
+    '''
+    Computes the Cartesian components of the dipole matrix among tPWs, i.e.
+    <P_k|D_i|P_l> where i=x,y,z.
+
+    mol:
+      PySCF mole object.
+    kxvec, kyvec, kzvec:
+      The x, y, and z components of the k vectors of the tPWs.
+    xlim, ylim, zlim:
+      Each is a tuple of two elements that defines the volume of the pure PW region.
+    w:
+      The 1/e width of the exponential tails of the tPWs.
+    Sx, Sy, Sz:
+      The region-resolved overlap matrices among the x, y, and z parts of the tPWs, 
+      respectively. They can be calculated using ovlp_tpw_1d.
+
+    Returns:
+      The dipole matrices among tPWs. The shape is (3,npw,npw), with the first
+      dimension associated to the Cartesian components of the dipole operator.
+    '''
+    
+    if Sx is None:
+        Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
+    Dx_tpw = dip_tpw_1d(kxvec, w, Sreg=Sx)
+    Sx = np.sum(Sx, axis=0)   # ATT: Sx is now summed.
+
+    if Sy is None:
+        Sy = ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
+    Dy_tpw = dip_tpw_1d(kyvec, w, Sreg=Sy)
+    Sy = np.sum(Sy, axis=0)   # ATT: Sy is now summed.
+
+    if Sz is None:
+        Sz = ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
+    Dz_tpw = dip_tpw_1d(kzvec, w, Sreg=Sz)
+    Sz = np.sum(Sz, axis=0)   # ATT: Sz is now summed.
+
+    return np.array([
+        np.kron(np.kron(Dx_tpw, Sy), Sz),
+        np.kron(np.kron(Sx, Dy_tpw), Sz),
+        np.kron(np.kron(Sx, Sy), Dz_tpw) ])
+#============================================================
+
+
+#============================================================
+def get_dip(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, S_tpw=None, cf=None):
+    '''
+    Computes the dipole component matrices among AOs+tPWs.
+
+    mol:
+      PySCF mole object.
+    kxvec, kyvec, kzvec:
+      The x, y, and z components of the k vectors of the tPWs.
+    xlim, ylim, zlim:
+      Each is a tuple of two elements that defines the volume of the pure PW region.
+    w:
+      The 1/e width of the exponential tails of the tPWs.
+    cf:
+      MO coefficients, if provided, the AO parts of the matrix are transformed into
+      its MO representation.
+
+    Return:
+      The dipole matrices among AOs+tPWs. The shape is (3,nao+npw,nao+npw), with
+      the first dimension associated to the Cartesian components of the dipole
+      operator. For the 2nd and 3rd dimensions, the first nao rows (columns)
+      corresponds to the AOs, and the remaining rows (columns) to the tPWs.
+    '''
+    
+    nao = mol.nao
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+    nb = nao + len(pw_k)
+    D = np.zeros((3,nb,nb), dtype=complex)
+
+    D[:, :nao, :nao] = mol.intor('int1e_r_sph', comp=3)
+
+    D[:, :nao, nao:] = get_dip_cross(mol, pw_k, xlim, ylim, zlim, w)
+    D[:, nao:, :nao] = D[:, :nao, nao:].conj().transpose(0,2,1)
+
+    D[:, nao:, nao:] = get_dip_tpw(kxvec, kyvec, kzvec, xlim, ylim, zlim, w, S_tpw)
+
+    if cf is not None:
+        return np.array( [MO_transform(D_ao, cf) for D_ao in D] )
+    else:
+        return D
 #============================================================
 
 
@@ -1176,7 +1334,7 @@ def effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr=-1, verb=0, *, S_cross_ao=No
     T_cross_ao = _check_existence(T_cross_ao, get_kin_cross, 1, mol, pw_k, xlim, ylim, zlim, w)
     V_cross_ao = _check_existence(V_cross_ao, get_vnuc_cross, 2, mol, pw_k, xlim, ylim, zlim, w)
     if efield is not None and D_cross_ao is None:
-        D_cross_ao = _check_existence(D_cross_ao, get_dipole_cross, 3, mol, pw_k, xlim, ylim, zlim, w)
+        D_cross_ao = _check_existence(D_cross_ao, get_dip_cross, 3, mol, pw_k, xlim, ylim, zlim, w)
     if verb >= 1:
         print(f'Time spent for computing 1e integrals = {time.time()-thistime:.3f}')
         thistime = time.time()
