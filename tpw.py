@@ -718,19 +718,20 @@ def get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=
                                 V[I1, I2] = prefactor * (larget_part + smallt_part)
                                 V[I2, I1] = np.conj(V[I1,I2])
 
-    for i in range(2*nkx-1):
-        for j in range(2*nky-1):
-            for k in range(2*nkz-1):
+    #for i in range(2*nkx-1):
+    #    for j in range(2*nky-1):
+    #        for k in range(2*nkz-1):
+    #
+    #            for K1 in range(nK):
+    #                V[K1, K1] = V[k1, k1]
+    #
+    #        for J1 in range(nJ):
+    #            V[J1:J2, J1:J2] = V[j1:j2, j1:j2]
+    #
+    #
+    #    for I1 in range(nI):
+    #        V[I1:I2, I1:I2] = V[i1:i2, i1:i2]
 
-                for K1 in range(nK):
-                    V[K1, K1] = V[k1, k1]
-
-            for J1 in range(nJ):
-                V[J1:J2, J1:J2] = V[j1:j2, j1:j2]
-
-
-        for I1 in range(nI):
-            V[I1:I2, I1:I2] = V[i1:i2, i1:i2]
     return V
 #============================================================
 
@@ -1218,7 +1219,7 @@ def orthogonalized_tpw(ortho, e_proj, canon_thr=1E-4, verb=0, *, S_tpw=None, kxv
 
 
 #============================================================
-def get_coupling(cf, mol, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao, g2e_mmmm,
+def get_coupling(cf, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao, g2e_mmmm,
                  g2e_kbbb, X, efield=None, D_mol_ao=None, D_cross_ao=None):
     '''
     efield:
@@ -1233,13 +1234,13 @@ def get_coupling(cf, mol, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao
       2e integral objects INT2e of the type (P_k G_a|G_b G_c) (involves one PW and three
       AOs) arranged into a 1D list. c runs the fastest and k runs the slowest. k runs over
       all PWs, a and b run over all AOs, and 0<=c<=b. It can be obtained by calling get_v2e()
-      with types=['kbbb']. g2e_kbbb is used only for multielectron systems.
+      with types=['kbbb']. For 1e systems, set g2e_kbbb to None.
     g2e_mmmm:
       2e integrals involving only MOs arranged into a matrix of shape (nmo*(nmo+1)/2, nmo^2)
       where nmo is the number of MOs in cf. The rows correspond to independent pairs (r,s)
       with 0<=s<=r and s runs faster than r. The columns correspond to all pairs (p,q) with p
       and q running from 0 to nmo-1. It is typically obtained by calling pyscf.ao2mo.kernel
-      with intor='int2e_sph' and aosym='s2ij'. g2e_mmmm is used only for multielectron
+      with intor='int2e_sph' and aosym='s2ij'. For 1e systems, set g2e_mmmm to None.
       systems.
     '''
 
@@ -1250,7 +1251,9 @@ def get_coupling(cf, mol, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao
     h1e_mol_mo = np.einsum('ij, ik, kl -> jl', cf, T_mol_ao + V_mol_ao, cf, optimize=True)
     h1e_cross_mo = np.einsum('ij, ik -> jk', cf, T_cross_ao + V_cross_ao, optimize=True)
 
-    multi_el = sum(mol.nelec) >= 2
+    assert (g2e_mmmm is None) == (g2e_kbbb is None), 'g2e_mmmm and g2e_kbbb must be both ' + \
+        'None (1e case) or both not None (multi-e case).'
+    multi_el = (g2e_mmmm is not None) and (g2e_kbbb is not None)
     if multi_el:
         g2e_mmmm = g2e_mmmm.reshape((nmo*g2e_mmmm.shape[0], nmo), order='F')
         #^^ At input, g2e_mmmm is a matrix of shape (nmo*(nmo+1)/2, nmo^2), so, we use order='F' to match
@@ -1325,12 +1328,13 @@ def effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr=-1, verb=0, *, S_cross_ao=No
     T_mol_ao = mol.intor('int1e_kin_sph')
     V_mol_ao = mol.intor('int1e_nuc_sph')
     multi_el = sum(mol.nelec) >= 2
-    g2e_mmmm = None
     if multi_el:
         g2e_mmmm = ao2mo.kernel(mol, cf, intor='int2e_sph', aosym='s2ij')
         #^^ g2e_mmmm is a matrix, 's2ij' means the first two indices form independent pairs,
         # nao*(nao+1)/2. The last two indices  cover all pairs, nao*nao.
         #debug print('Shape of (mm|mm) = ', g2e_mmmm.shape)
+    else:
+        g2e_mmmm = None
     if efield is None:
         D_mol_ao = None
     else:
@@ -1359,18 +1363,19 @@ def effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr=-1, verb=0, *, S_cross_ao=No
     if verb >= 1:
         print(f'Time spent for computing 1e integrals = {time.time()-thistime:.3f}')
         thistime = time.time()
-    g2e_kbbb = None
     if multi_el:
         g2e_kbbb = _check_existence(g2e_kbbb, get_v2e, 3, mol, pw_k, xlim, ylim, zlim, w, ['kbbb'])
         if isinstance(g2e_kbbb, dict):
             g2e_kbbb = g2e_kbbb['kbbb']
+    else:
+        g2e_kbbb = None
 
     if verb >= 1:
         print(f'Time spent for computing 2e integrals = {time.time()-thistime:.3f}')
         thistime = time.time()
     
     X = d_ortho
-    G = get_coupling(cf, mol, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao, g2e_mmmm,
+    G = get_coupling(cf, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao, g2e_mmmm,
                      g2e_kbbb, X, efield, D_mol_ao, D_cross_ao)
     #G = np.random.rand(G.shape[0],G.shape[1])-0.5 + 1j*(np.random.rand(G.shape[0],G.shape[1])-0.5)
     #use the line above and the effective PW becomes complex.
@@ -1401,6 +1406,7 @@ def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, 
     nao = mol.nao
     pw_k = assemble_ks(kxvec, kyvec, kzvec)
     nk = len(pw_k)
+    multi_el = sum(mol.nelec) >= 2
         
     
     #==== Step 1: Orthogonal projection from MO space ====#
@@ -1419,9 +1425,12 @@ def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, 
         pw_kin = 0.5 * np.einsum("pi,pi->p", pw_k, pw_k)
         T_cross_ao = pw_kin[None,:] * S_cross_ao
         V_cross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
-        g2e_kbbb = aopw_xa.int_2e(mol, pw_k, set(['kbbb']), pw_norm=1/norm)
-        sortid = aopw_xa.sort_kbbb(g2e_kbbb, nao)
-        g2e_kbbb = [g2e_kbbb[i] for i in sortid]
+        if multi_el:
+            g2e_kbbb = aopw_xa.int_2e(mol, pw_k, set(['kbbb']), pw_norm=1/norm)
+            sortid = aopw_xa.sort_kbbb(g2e_kbbb, nao)
+            g2e_kbbb = [g2e_kbbb[i] for i in sortid]
+        else:
+            g2e_kbbb = None
         if efield is not None:
             D_cross_ao = aopw_xa.ao_pw_dipole(mol, pw_k) / norm
     elif INTS_ALGO == 'xn':
@@ -1429,17 +1438,21 @@ def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, 
             S_cross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
             T_cross_ao = aopw_xn.kin(mol, pw_k, opt=opt).T / norm
             V_cross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
-            bkbb = aopw_xn.gpgg(mol, pw_k, opt=opt)
+            if multi_el:
+                bkbb = aopw_xn.gpgg(mol, pw_k, opt=opt)
             if efield is not None:
                 #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
                 D_cross_ao = aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm
-            
-        g2e_kbbb = []
-        for k in range(nk):
-            for p in range(nao):
-                for q in range(nao):
-                    for r in range(q+1):
-                        g2e_kbbb.append(INT2e((nao+k, p, q, r), bkbb[k,p,q,r].conj()/norm))
+
+        if multi_el:
+            g2e_kbbb = []
+            for k in range(nk):
+                for p in range(nao):
+                    for q in range(nao):
+                        for r in range(q+1):
+                            g2e_kbbb.append(INT2e((nao+k, p, q, r), bkbb[k,p,q,r].conj()/norm))
+        else:
+            g2e_kbbb = None
 
     sv, d_eff, e_eff = effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr, verb,
                                      S_cross_ao=S_cross_ao, T_cross_ao=T_cross_ao,
@@ -1551,6 +1564,10 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         Sx, Sy, Sz:
           The region-summed overlap matrices among the x, y, and z parts of the tPWs,
           respectively. They can be calculated using ovlp_tpw_1d.
+        g2e_mmmk:
+          2e integral the type (M_a M_b|M_c P_k). For 1e systems, set g2e_mmmk to None.
+        g2e_mmmm:
+          2e integral the type (M_a M_b|M_c M_d). For 1e systems, set g2e_mmmm to None.
         '''
 
         assert len(vin) == h1e_cross.shape[1], \
@@ -1568,14 +1585,16 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         #==== 1e part ====#
         vout_1e_1 = h1e_cross @ Xv
         vout_1e_2 = h1e_mol @ SXv
+        vout = (vout_1e_1-vout_1e_2).ravel()
 
         #==== 2e part ====#
-        vout_2e_1 = g2e_mmmk @ Xv
-        vout_2e_2 = g2e_mmmm @ SXv
-
-        #==== Output without dipole ====#
-        vout = np.hstack(((vout_1e_1-vout_1e_2).ravel(),
-                          (vout_2e_1-vout_2e_2).ravel()))
+        assert (g2e_mmmm is None) == (g2e_kbbb is None), 'g2e_mmmm and g2e_mmmk must be both ' + \
+            'None (1e case) or both not None (multi-e case).'
+        multi_el = (g2e_mmmm is not None) and (g2e_mmmk is not None)
+        if multi_el:
+            vout_2e_1 = g2e_mmmk @ Xv
+            vout_2e_2 = g2e_mmmm @ SXv
+            vout = np.hstack((vout, (vout_2e_1-vout_2e_2).ravel()))
 
         #==== Output with dipole ====#
         if D_mol is not None and D_cross is not None:
@@ -1593,10 +1612,13 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         Sx, Sy, Sz:
           The region-summed overlap matrices among the x, y, and z parts of the tPWs,
           respectively. They can be calculated using ovlp_tpw_1d.
+        g2e_mmmk:
+          2e integral the type (M_a M_b|M_c P_k). For 1e systems, set g2e_mmmk to None.
+        g2e_mmmm:
+          2e integral the type (M_a M_b|M_c M_d). For 1e systems, set g2e_mmmm to None.
         '''
 
         nmo = h1e_cross.shape[0]
-        n3b = g2e_mmmk.shape[0]
         assert (D_mol is None) == (D_cross is None), \
             '_apply_GH: If either D_mol or D_cross is provided, the other one must be provided too.'
         using_dipole = D_mol is not None and D_cross is not None
@@ -1604,6 +1626,15 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
             ndip = nmo
         else:
             ndip = 0
+
+        assert (g2e_mmmm is None) == (g2e_kbbb is None), 'g2e_mmmm and g2e_kbbb must be both ' + \
+            'None (1e case) or both not None (multi-e case).'
+        multi_el = (g2e_mmmm is not None) and (g2e_kbbb is not None)
+        if multi_el:
+            n3b = g2e_mmmk.shape[0]
+        else:
+            n3b = 0
+            
         assert len(vin) == nmo + n3b + ndip, \
             f'The length of input vector, {len(vin)}, to _apply_GH must be equal to ' + \
             f'{nmo}+{n3b}+{ndip} = {nmo+n3b+ndip}.'
@@ -1622,23 +1653,24 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
             'Code 1. The application of X^H on vin is not converged, try decreasing tol or ' + \
             f'increasing max_order. Correction norm = {cnorm:.6e}'
 
+        vout = (vout_1e_1-vout_1e_2).ravel()
+
 
         #==== 2e part ====#
-        g2e_vin = g2e_mmmk.conj().T @ vin[nmo:nmo+n3b]
-        vout_2e_1, cnorm, icode = _apply_symm_XH(g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
-        assert icode == 0, \
-            'Code 2. The application of X^H on vin is not converged, try decreasing tol or ' + \
-            f'increasing max_order. Correction norm = {cnorm:.6e}'
-
-        S_g2e_vin = S_cross.conj().T @ (g2e_mmmm.conj().T @ vin[nmo:nmo+n3b])
-        vout_2e_2, cnorm, icode = _apply_symm_XH(S_g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
-        assert icode == 0, \
-            'Code 3. The application of X^H on vin is not converged, try decreasing tol or ' + \
-            f'increasing max_order. Correction norm = {cnorm:.6e}'
-
-
-        #==== Output without dipole ====#
-        vout = (vout_1e_1-vout_1e_2).ravel() + (vout_2e_1-vout_2e_2).ravel()
+        if multi_el:
+            g2e_vin = g2e_mmmk.conj().T @ vin[nmo:nmo+n3b]
+            vout_2e_1, cnorm, icode = _apply_symm_XH(g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+            assert icode == 0, \
+                'Code 2. The application of X^H on vin is not converged, try decreasing tol or ' + \
+                f'increasing max_order. Correction norm = {cnorm:.6e}'
+            
+            S_g2e_vin = S_cross.conj().T @ (g2e_mmmm.conj().T @ vin[nmo:nmo+n3b])
+            vout_2e_2, cnorm, icode = _apply_symm_XH(S_g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+            assert icode == 0, \
+                'Code 3. The application of X^H on vin is not converged, try decreasing tol or ' + \
+                f'increasing max_order. Correction norm = {cnorm:.6e}'
+            
+            vout += (vout_2e_1-vout_2e_2).ravel()
 
         
         #==== Dipole part ====#
@@ -1722,16 +1754,20 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
 
 
     #print('here1', flush=True)
-
+        
     #==== Calculate MO-MO (mm|mm) matrix ====#
-    g2e_mmmm = ao2mo.kernel(mol, cf, intor='int2e_sph', aosym='s2ij')
-    #^^ g2e_mmmm is a matrix, 's2ij' means the first two indices form independent pairs,
-    # nao*(nao+1)/2. The last two indices  cover all pairs, nao*nao.
-    g2e_mmmm = g2e_mmmm.reshape((nmo*g2e_mmmm.shape[0], nmo), order='F')
-    #^^ At input, g2e_mmmm is a matrix of shape (nmo*(nmo+1)/2, nmo^2), so, we use order='F' to match
-    # the index ordering of the rows of g2e_mmmm to that of g2e_mmmk. In this reordering, the first nmo
-    # columns are stacked on top of each other to form the first column of the reordered matrix. The
-    # remaining columns are reordered accordingly.
+    multi_el = sum(mol.nelec) >= 2
+    if multi_el:
+        g2e_mmmm = ao2mo.kernel(mol, cf, intor='int2e_sph', aosym='s2ij')
+        #^^ g2e_mmmm is a matrix, 's2ij' means the first two indices form independent pairs,
+        # nao*(nao+1)/2. The last two indices  cover all pairs, nao*nao.
+        g2e_mmmm = g2e_mmmm.reshape((nmo*g2e_mmmm.shape[0], nmo), order='F')
+        #^^ At input, g2e_mmmm is a matrix of shape (nmo*(nmo+1)/2, nmo^2), so, we use order='F' to match
+        # the index ordering of the rows of g2e_mmmm to that of g2e_mmmk. In this reordering, the first nmo
+        # columns are stacked on top of each other to form the first column of the reordered matrix. The
+        # remaining columns are reordered accordingly.
+    else:
+        g2e_mmmm = None
 
     #print('here2', flush=True)
 
@@ -1741,9 +1777,12 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         pw_kin = 0.5 * np.einsum("pi,pi->p", pw_k, pw_k)
         T_cross_ao = pw_kin[None,:] * S_cross_ao
         V_cross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
-        g2e_kbbb = aopw_xa.int_2e(mol, pw_k, set(['kbbb']), pw_norm=1/norm)
-        sortid = aopw_xa.sort_kbbb(g2e_kbbb, nao)
-        g2e_kbbb = [g2e_kbbb[i] for i in sortid]
+        if multi_el:
+            g2e_kbbb = aopw_xa.int_2e(mol, pw_k, set(['kbbb']), pw_norm=1/norm)
+            sortid = aopw_xa.sort_kbbb(g2e_kbbb, nao)
+            g2e_kbbb = [g2e_kbbb[i] for i in sortid]
+        else:
+            g2e_kbbb = None
         if efield is not None:
             D_cross_ao = np.einsum('d, dij -> ij', efield,
                                    aopw_xa.ao_pw_dipole(mol, pw_k) / norm,
@@ -1753,19 +1792,23 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
             S_cross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
             T_cross_ao = aopw_xn.kin(mol, pw_k, opt=opt).T / norm
             V_cross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
-            bkbb = aopw_xn.gpgg(mol, pw_k, opt=opt)
+            if multi_el:
+                bkbb = aopw_xn.gpgg(mol, pw_k, opt=opt)
             if efield is not None:
                 #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
                 D_cross_ao = np.einsum('d, dij -> ij', efield,
                                        aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm,
                                        optimize=True)
-            
-        g2e_kbbb = []
-        for k in range(nk):
-            for p in range(nao):
-                for q in range(nao):
-                    for r in range(q+1):
-                        g2e_kbbb.append(INT2e((nao+k, p, q, r), bkbb[k,p,q,r].conj()/norm))
+
+        if multi_el:
+            g2e_kbbb = []
+            for k in range(nk):
+                for p in range(nao):
+                    for q in range(nao):
+                        for r in range(q+1):
+                            g2e_kbbb.append(INT2e((nao+k, p, q, r), bkbb[k,p,q,r].conj()/norm))
+        else:
+            g2e_kbbb = None
 
 
     #print('here3', flush=True)
@@ -1780,17 +1823,21 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
 
 
     #==== Calculate MO-PW 2e (mm|mk) matrices from (ka|aa) ====#
-    sortid_2e = aopw_xa.sort_kbbb(g2e_kbbb, nao)
-    g2e_kmmm = aopw_xa.int2e_ao2mo_kbbb(cf, [g2e_kbbb[i] for i in sortid_2e], nk)
-    sortid_2e = aopw_xa.sort_kbbb(g2e_kmmm, nmo)
-    n3b = round(len(g2e_kbbb)/nk)
-    g2e_mmmk = np.array([g2e_kmmm[i].value.conj() for i in sortid_2e]).reshape((n3b,nk), order='F')
-    #^^ (mm|mk) = (mm|km)* = (km|mm)*
-    #^^ g2e_mmmk is a matrix where the columns identify PWs and the rows identify groups
-    # of three MOs. Since k is the slowest moving index in g2e_kmmm, doing reshape((n3b,nk), order='F')
-    # as above rearrange g2e_kmmm into a matrix where a given column is associated to a particular k and
-    # a particular row corresponds to three-MO index (q,r,s) with q and r running from 0 to nmo-1 and s
-    # from 0 to r.
+    if multi_el:
+        sortid_2e = aopw_xa.sort_kbbb(g2e_kbbb, nao)
+        g2e_kmmm = aopw_xa.int2e_ao2mo_kbbb(cf, [g2e_kbbb[i] for i in sortid_2e], nk)
+        sortid_2e = aopw_xa.sort_kbbb(g2e_kmmm, nmo)
+        n3b = round(len(g2e_kbbb)/nk)
+        g2e_mmmk = np.array([g2e_kmmm[i].value.conj() for i in sortid_2e]).reshape((n3b,nk), order='F')
+        #^^ (mm|mk) = (mm|km)* = (km|mm)*
+        #^^ g2e_mmmk is a matrix where the columns identify PWs and the rows identify groups
+        # of three MOs. Since k is the slowest moving index in g2e_kmmm, doing reshape((n3b,nk), order='F')
+        # as above rearrange g2e_kmmm into a matrix where a given column is associated to a particular k and
+        # a particular row corresponds to three-MO index (q,r,s) with q and r running from 0 to nmo-1 and s
+        # from 0 to r.
+    else:
+        n3b = 0
+        g2e_mmmk = None
 
     print('nmo, n3b, nk', nmo, n3b, nk, flush=True)
 
