@@ -563,8 +563,8 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
                         larget_part = vnuc_elm_q0(c, xlim, ylim, zlim, w, nu=nu0, atol=atol0,
                                                   rtol=rtol0)
                     Cr[i,j,k] = prefactor * (larget_part + smallt_part)
-                    print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
-                          f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
+                    #print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
+                    #      f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
                         
                     
 

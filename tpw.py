@@ -234,14 +234,10 @@ def kin_tpw_1d(kvec, w, *, Sreg=None, xl=None, xr=None):
 
 
 #============================================================
-def dip_tpw_1d(kvec, w, *, Sreg=None, xl=None, xr=None):
+def dip_tpw_1d(kvec, xl, xr, w, Sreg=None):
 
     if Sreg is None:
-        if all([var is not None for var in (xl, xr, w)]):
-            Sreg = ovlp_tpw_1d(kvec, xl, xr, w)
-        else:
-            raise ValueError('dip_tpw_1d: If Sreg is not given or is None, all of xl, ' +
-                             'xr, and w must be given.')
+        Sreg = ovlp_tpw_1d(kvec, xl, xr, w)
 
     normsq = xr - xl + 2*w
     dip = np.zeros((len(kvec),len(kvec)), dtype=complex)
@@ -1040,17 +1036,17 @@ def get_dip_tpw(kxvec, kyvec, kzvec, xlim, ylim, zlim, w, Sx=None, Sy=None, Sz=N
     
     if Sx is None:
         Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
-    Dx_tpw = dip_tpw_1d(kxvec, w, Sreg=Sx)
+    Dx_tpw = dip_tpw_1d(kxvec, xlim[0], xlim[1], w, Sreg=Sx)
     Sx = np.sum(Sx, axis=0)   # ATT: Sx is now summed.
 
     if Sy is None:
         Sy = ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
-    Dy_tpw = dip_tpw_1d(kyvec, w, Sreg=Sy)
+    Dy_tpw = dip_tpw_1d(kyvec, ylim[0], ylim[1], w, Sreg=Sy)
     Sy = np.sum(Sy, axis=0)   # ATT: Sy is now summed.
 
     if Sz is None:
         Sz = ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
-    Dz_tpw = dip_tpw_1d(kzvec, w, Sreg=Sz)
+    Dz_tpw = dip_tpw_1d(kzvec, zlim[0], zlim[1], w, Sreg=Sz)
     Sz = np.sum(Sz, axis=0)   # ATT: Sz is now summed.
 
     return np.array([

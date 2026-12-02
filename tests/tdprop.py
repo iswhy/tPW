@@ -3,13 +3,14 @@ import numpy as np
 import tPW.tpw as tpw
 tpw.set_algo('xn')
 import tPW.tools.tools as tools
+import tPW.tdprop.tdprop as tdprop
 from pyscf import scf, gto, ao2mo
 import scipy
 
 
 Nkx = 6
 Nky = 6
-Nkz = 10
+Nkz = 9
 
 kxlim = (-0.8, 0.8)
 kylim = (-0.8, 0.8)
@@ -25,7 +26,7 @@ ylim = (-wall, wall)
 zlim = (-wall, wall)
 w = 100.0
 
-nsv = 182
+nsv = 100
 verb = 1
 
 
@@ -50,6 +51,8 @@ T = mol.intor('int1e_kin_sph')
 V = mol.intor('int1e_nuc_sph')
 H = T + V
 egval, cf_mo = scipy.linalg.eigh(H, S)
+nmo = cf_mo.shape[1]
+print('H0 = ', (cf_mo.T @ H @ cf_mo)[:nmo,:nmo])
 
 print("mol.nao = ", mol.nao)
 print("eigenvalues = ", egval)
@@ -58,3 +61,14 @@ print("eigenvalues = ", egval)
 sv, d_eff, e_eff = tpw.get_effective_tpw_mv(mol, nsv, cf_mo, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, max_order=15, tol=1E-10)
 cf_eff = np.vstack((e_eff, d_eff))
 print('sv = ', sv)
+
+cf_mo_ = np.zeros((cf_eff.shape[0], nmo), dtype=complex)
+cf_mo_[:nmo,:] = np.eye(nmo, dtype=complex)
+cf_b = np.hstack((cf_mo_, cf_eff))
+#cf_b = cf_mo_
+
+S = tpw.get_ovlp(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf=cf_mo)
+mo_epw_ovlp = cf_mo_.conj().T @ S @ cf_eff
+print(np.linalg.norm(mo_epw_ovlp, ord='fro'))
+
+tdprop.evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w)

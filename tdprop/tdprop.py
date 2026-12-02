@@ -60,6 +60,7 @@ def step_lanczos(H, vin, dt, tol=1E-6, m=10):
 def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rtol=1e-13, atol=1e-13, 
            rtol0=1e-10, atol0=1e-10):
 
+    nao, nmo = cf_mo.shape
     pw_k = tpw.assemble_ks(kxvec, kyvec, kzvec)
     
     Sx = tpw.ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
@@ -73,14 +74,16 @@ def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rt
     #------------------------------------------------------------------------
     def _get_transformed_kin():
         #==== Calculates <AO|T|AO> and <AO|T|tPW> ====#
-        Tmol = - np.array( [mol.intor('int1e_ipipovlp', comp=9).reshape(3, 3, nao, nao)[i,i,:,:]
+        Tmol_ao = - np.array( [mol.intor('int1e_ipipovlp', comp=9).reshape(3, 3, nao, nao)[i,i,:,:]
                             for i in range(3)] ) / 2
-        Tcross = tpw.get_kin_cross_cart(mol, pw_k, xlim, ylim, zlim, w)
+        Tcross_ao = tpw.get_kin_cross_cart(mol, pw_k, xlim, ylim, zlim, w)
 
-        #==== Transforms to <MO|T|MO> and <MO|T|tPW> ====# 
+        #==== Transforms to <MO|T|MO> and <MO|T|tPW> ====#
+        Tmol = np.zeros((3,nmo,nmo))
+        Tcross = np.zeros((3,nmo,Tcross_ao.shape[2]), dtype=complex)
         for i in range(3):
-            Tmol[i,:,:] = cf_mo.T @ Tmol[i,:,:] @ cf_mo
-            Tcross[i,:,:] = cf_mo.T @ Tcross[i,:,:]
+            Tmol[i,:,:] = cf_mo.T @ Tmol_ao[i,:,:] @ cf_mo
+            Tcross[i,:,:] = cf_mo.T @ Tcross_ao[i,:,:]
 
         #==== Calculates <tPW_i|T_i|tPW_i> for i=x,y,z ====#
         Tx_tpw = tpw.kin_tpw_1d(kxvec, w, Sreg=Sx)
@@ -105,9 +108,8 @@ def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rt
         Vcross = tpw.get_vnuc_cross(mol, pw_k, xlim, ylim, zlim, w)
 
         #==== Transforms to <MO|V|MO> and <MO|V|tPW> ====# 
-        for i in range(3):
-            Vmol = cf_mo.T @ Vmol @ cf_mo
-            Vcross = cf_mo.T @ Vcross
+        Vmol = cf_mo.T @ Vmol @ cf_mo
+        Vcross = cf_mo.T @ Vcross
 
         #==== Calculates <tPW|V|tPW> ====#
         nks = (len(kxvec), len(kyvec), len(kzvec))
@@ -120,6 +122,7 @@ def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rt
         ctr = mol.atom_coord(0)
         Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
                                             nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+        Vcirc = np.zeros(nM)
         
         return tpw.transform_block_toeplitz(cf_b, Vmol, Vcross, Vcirc, nks)
     #------------------------------------------------------------------------
@@ -136,9 +139,9 @@ def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rt
             Dcross[i,:,:] = cf_mo.T @ Dcross[i,:,:]
 
         #==== Calculates <tPW_i|D_i|tPW_i> for i=x,y,z ====#
-        Dx_tpw = tpw.dip_tpw_1d(kxvec, w, Sreg=Sx)
-        Dy_tpw = tpw.dip_tpw_1d(kyvec, w, Sreg=Sy)
-        Dz_tpw = tpw.dip_tpw_1d(kzvec, w, Sreg=Sz)
+        Dx_tpw = tpw.dip_tpw_1d(kxvec, xlim[0], xlim[1], w, Sreg=Sx)
+        Dy_tpw = tpw.dip_tpw_1d(kyvec, ylim[0], ylim[1], w, Sreg=Sy)
+        Dz_tpw = tpw.dip_tpw_1d(kzvec, zlim[0], zlim[1], w, Sreg=Sz)
         Dtpw = ((Dx_tpw, Sy_, Sz_),
                 (Sx_, Dy_tpw, Sz_),
                 (Sx_, Sy_, Dz_tpw))
@@ -155,7 +158,14 @@ def evolve(mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6, rt
     T = _get_transformed_kin()
     V = _get_transformed_vnuc()
     D = _get_transformed_dip()
+    H = T + V
+    print('H=', H[:nmo, :nmo])
+    print('T=', T[:nmo, :nmo])
+    print('V=', V[:nmo, :nmo])
 
+    egval, egvec = scipy.linalg.eigh(H)
+    print("n egvec = ", len(egval))
+    print("egval = ", egval)
     #for i in range():
     #    H = T + V + 
     #    cccc = step_lanczos()
