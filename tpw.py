@@ -45,6 +45,19 @@ def set_algo(a):
 
 
 #============================================================
+def space_resolution(klims:tuple):
+    return 2 * np.pi / (klims[1]-klims[0])
+#============================================================
+
+
+#============================================================
+def space_coverage(klims:tuple, Nk):
+    dk = (klims[1] - klims[0]) / (Nk - 1)
+    return np.pi / dk
+#============================================================
+
+
+#============================================================
 def get_phase_ref(v, tol=1E-13):
     phase_factor = 1.0
     for j in range(len(v)):
@@ -86,9 +99,10 @@ def mvmul_block(vin, amol, across, atpw:tuple):
     if vin.ndim == 1:
         vout2 += apply_3kron(atpw[0], atpw[1], atpw[2], vin[nmo:])
     else:
-        vin_ = vin[nmo:,:].T.copy()        # If vin is 2D, columns of vin[nmo:] are stored in rows of vin_.
-        for i in range(vin.shape[1]):
-            vout2[:,i] += apply_3kron(atpw[0], atpw[1], atpw[2], vin_[i,:])
+        #OLDvin_ = vin[nmo:,:].T.copy()        # If vin is 2D, columns of vin[nmo:] are stored in rows of vin_.
+        #OLDfor i in range(vin.shape[1]):
+        #OLD    vout2[:,i] += apply_3kron(atpw[0], atpw[1], atpw[2], vin_[i,:])
+        vout2 += apply_3kron_mat(atpw[0], atpw[1], atpw[2], vin[nmo:])
 
     if vin.ndim == 1:
         return np.hstack((vout1.ravel(), vout2.ravel()))
@@ -126,6 +140,19 @@ def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
 
     vout2 = across.conj().T @ vin[:nmo]
     vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
+
+    #fordebug time0 = time.time()
+    #fordebug test1 = pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
+    #fordebug print('Toeplitz time : %.3f s' % (time.time() - time0), flush=True)
+    #fordebug 
+    #fordebug time0 = time.time()
+    #fordebug test2 = pwcb.matvec_3d_toeplitz_batch(acirc, vin[nmo:], ndims)
+    #fordebug print('Toeplitz batched : %.3f s' % (time.time() - time0), flush=True)
+    #fordebug 
+    #fordebug print('Toeplitz norm1 = ', np.linalg.norm(test1), flush=True)
+    #fordebug print('Toeplitz norm2 = ', np.linalg.norm(test2), flush=True)
+    #fordebug print('Toeplitz error = ', np.max( np.abs(test1-test2) ), flush=True)
+    #fordebug quit()
     
     if vin.ndim == 1:
         return np.hstack((vout1.ravel(), vout2.ravel()))
@@ -137,8 +164,9 @@ def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
 #============================================================
 def expec_block(cf, amol, across, atpw:tuple):
     expec = np.zeros(cf.shape[1], dtype=complex)
+    Av = mvmul_block(cf, amol, across, atpw)
     for i in range(cf.shape[1]):
-        expec[i] = np.vdot(cf[:,i], mvmul_block(cf[:,i], amol, across, atpw))
+        expec[i] = np.vdot(cf[:,i], Av[:,i])
 
     return expec
 #============================================================
@@ -684,7 +712,7 @@ def get_vnuc_tpw_ctr(Zn, c, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, lbound=
             for k1, kz1 in enumerate(kzvec):
                 I1 = i1*nky*nkz + j1*nkz + k1
 
-                print(i1,j1,k1, flush=True)
+                #print(i1,j1,k1, flush=True)
                 for i2, kx2 in enumerate(kxvec):
                     for j2, ky2 in enumerate(kyvec):
                         for k2, kz2 in enumerate(kzvec):
@@ -1192,8 +1220,13 @@ def orthogonalized_tpw(ortho, e_proj, canon_thr=1E-4, verb=0, *, S_tpw=None, kxv
             s, U = scipy.linalg.eigh(S_proj)
             X = U[:,s>=canon_thr] @ np.diag([1/np.sqrt(s0) for s0 in s[s>=canon_thr]])
         elif ortho == 'symm':
-            X = get_symm_X(S_proj, max_order, tol)
+            #s, U = scipy.linalg.eigh(S_proj)
             #X = U @ np.diag([1/np.sqrt(s0) for s0 in s]) @ U.conj().T
+            #^^ Exact method to calculate X. The approximate method below uses much less
+            # memory but leads to worse orthogonality. The largest off-diagonal element of the
+            # overlap matrix from the orthogonalized vectors can reach 1E-7, while the exact
+            # method can give down to 1E-15.
+            X = get_symm_X(S_proj, max_order, tol)
 
         n_ortho = X.shape[1]
         d_ortho = X
@@ -1281,33 +1314,26 @@ def get_coupling(cf, S_cross_ao, T_mol_ao, T_cross_ao, V_mol_ao, V_cross_ao, g2e
     
     #==== Calculate the 1e and 2e parts of coupling matrix ====#
     h1e_cross_kp = (h1e_cross_mo - h1e_mol_mo @ S_cross_mo) @ X
+    G = h1e_cross_kp
+    
     if multi_el:
         g2e_mmm_kp = (g2e_mmmk - g2e_mmmm @ S_cross_mo) @ X
+        G = np.vstack((G, g2e_mmm_kp))
 
+    if efield is not None:
+        dip_mol_mo = np.einsum('d, ij, dik, kl -> jl', efield, cf, D_mol_ao, cf, optimize=True)
+        dip_cross_mo = np.einsum('d, ij, dik -> jk', efield, cf, D_cross_ao, optimize=True)
+        dip_cross_kp = (dip_cross_mo - dip_mol_mo @ S_cross_mo) @ X
+        G = np.vstack((G, dip_cross_kp))
         
-    if multi_el:
-        if efield is not None:
-            dip_mol_mo = np.einsum('d, ij, dik, kl -> jl', efield, cf, D_mol_ao, cf, optimize=True)
-            dip_cross_mo = np.einsum('d, ij, dik -> jk', efield, cf, D_cross_ao, optimize=True)
-            dip_cross_kp = (dip_cross_mo - dip_mol_mo @ S_cross_mo) @ X
-            return np.vstack((h1e_cross_kp, g2e_mmm_kp, dip_cross_kp))
-        else:
-            return np.vstack((h1e_cross_kp, g2e_mmm_kp))
-    else:
-        if efield is not None:
-            dip_mol_mo = np.einsum('d, ij, dik, kl -> jl', efield, cf, D_mol_ao, cf, optimize=True)
-            dip_cross_mo = np.einsum('d, ij, dik -> jk', efield, cf, D_cross_ao, optimize=True)
-            dip_cross_kp = (dip_cross_mo - dip_mol_mo @ S_cross_mo) @ X
-            return np.vstack((h1e_cross_kp, dip_cross_kp))
-        else:
-            return h1e_cross_kp
+    return G        
 #============================================================
 
 
 #============================================================
 def effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr=-1, verb=0, *, S_cross_ao=None, T_cross_ao=None, 
-                  V_cross_ao=None, g2e_kbbb=None, pw_k=None, xlim=None, ylim=None, 
-                  zlim=None, w=None, efield=None, D_cross_ao=None):
+                  V_cross_ao=None, g2e_kbbb=None, pw_k=None, xlim=None, ylim=None, zlim=None, 
+                  w=None, efield=None, D_cross_ao=None):
 
     '''
     efield:
@@ -1389,8 +1415,8 @@ def effective_tpw(d_ortho, e_ortho, cf, mol, sv_thr=-1, verb=0, *, S_cross_ao=No
 
 
 #============================================================
-def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, legacy=False, 
-                      canon_thr=1E-4, max_order=10, tol=1E-10, sv_thr=-1, efield=None, verb=0):
+def get_effective_tpw_old(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, legacy=False,
+                          canon_thr=1E-4, max_order=10, tol=1E-10, sv_thr=-1, efield=None, verb=0):
 
     '''
     Calculates the expansion coefficients of effective tPW. Good for small number of 3D k
@@ -1429,6 +1455,8 @@ def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, 
             g2e_kbbb = None
         if efield is not None:
             D_cross_ao = aopw_xa.ao_pw_dipole(mol, pw_k) / norm
+        else:
+            D_cross_ao = None
     elif INTS_ALGO == 'xn':
         with aopw_xn.prepare(mol) as opt:
             S_cross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
@@ -1439,6 +1467,8 @@ def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, ortho, 
             if efield is not None:
                 #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
                 D_cross_ao = aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm
+            else:
+                D_cross_ao = None
 
         if multi_el:
             g2e_kbbb = []
@@ -1479,79 +1509,127 @@ def apply_3kron(A, B, C, v):
 
 
 #============================================================
-def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
-                         max_order=15, tol=1E-10, efield=None, verb=0):
+def apply_3kron_mat(A, B, C, M):
+
+    mA, nA = A.shape
+    mB, nB = B.shape
+    mC, nC = C.shape
+    _, c = M.shape
+
+    # 1. Reshape M to (nA, nB, nC, c) and swap axis 2 and 3 -> (nA, nB, c, nC)
+    #    Batched matmul with C.T of shape (nC, mC) yields (nA, nB, c, mC).
+    #    Swap back -> (nA, nB, mC, c).
+    tA = np.swapaxes(M.reshape(nA, nB, nC, c).swapaxes(2, 3) @ C.T, 2, 3)
+
+    # 2. Contract mode 2: move axis 1 (nB) to end -> (nA, mC, c, nB),
+    #    multiply by B.T (nB, mB) -> (nA, mC, c, mB), move axis -1 to 1 -> (nA, mB, mC, c).
+    tB = np.moveaxis(np.moveaxis(tA, 1, -1) @ B.T, -1, 1)
+
+    # 3. Contract mode 1: move axis 0 (nA) to end -> (mB, mC, c, nA),
+    #    multiply by A.T (nA, mA) -> (mB, mC, c, mA), move axis -1 to 0 -> (mA, mB, mC, c).
+    y = np.moveaxis(np.moveaxis(tB, 0, -1) @ A.T, -1, 0)
+
+    return y.reshape(mA * mB * mC, c)
+#============================================================
+
+
+#============================================================
+def apply_E(vin, Sx, Sy, Sz, S_cross, norm=1.0):
+
+    '''
+    Apply E on a vector where E = S_proj_norm - I.
+
+    Sx, Sy, Sz:
+      The region-summed overlap matrices among the x, y, and z parts of the tPWs,
+      respectively. They can be calculated using ovlp_tpw_1d.
+    norm:
+      A vector or constant containing the norm(s) of projected tPWs. By default, normalized
+      projected tPWs are assumed.
+    '''
+
+    ndim = np.ndim(vin)
+    if ndim == 0:
+        vin = np.array([[vin]])
+    elif ndim == 1:
+        vin = vin[:,None]
+    elif ndim == 2:
+        pass
+    else:
+        raise ValueError('apply_E: Argument vin cannot have more than 2 dimensions.')
+
+    #vv Do S_proj_norm vin = (1/norm S_proj 1/norm) vin
+    # where S_proj = Sx \oprod Sy \oprod Sz - S_cross^\dagger S_cross
+    vout = apply_3kron_mat(Sx, Sy, Sz, vin/norm[:,None])     # Calculate S_tpw vin where S_tpw is half-normalized.
+    vout += - S_cross.conj().T @ (S_cross @ (vin/norm[:,None]))
+    vout /= norm[:,None]       # Full-normalization
+
+    #==== Substract I from S_proj_norm ====#
+    vout -= vin
+
+    
+    if ndim == 0:
+        return vout.item()
+    elif ndim == 1:
+        return np.ravel(vout)
+    elif ndim == 2:
+        return vout
+#============================================================
+
+
+#============================================================
+def apply_symm_X(vin, c, Sx, Sy, Sz, S_cross, max_order=10, tol=1E-10):
+    '''
+    S_cross:
+      <F_m|P_k> where F_m is an MO.
+    Sx, Sy, Sz:
+      The region-summed overlap matrices among the x, y, and z parts of the tPWs,
+      respectively. They can be calculated using ovlp_tpw_1d.
+    '''
+
+    Sx_diag = np.diag(Sx)
+    Sy_diag = np.diag(Sy)
+    Sz_diag = np.diag(Sz)
+
+    #==== Norm of the projected PWs ====#
+    norm = np.kron(np.kron(Sx_diag, Sy_diag), Sz_diag) - \
+        np.einsum('ij,ij->j', S_cross.conj(), S_cross)
+    norm = np.sqrt(norm.real)
+    print('check norm (min max) = ', np.min(norm), np.max(norm))
+
+    icode = 1
+    vout = c[0] * vin
+    win = vin.copy()
+    for i in range(1, max_order+1):
+        wout = apply_E(win, Sx, Sy, Sz, S_cross, norm=norm)
+        correction = c[i] * wout
+        vout += correction
+        cnorm = np.linalg.norm(correction)
+        if cnorm < tol:
+            icode = 0
+            break
+        win = wout.copy()
+            
+    return vout, cnorm, icode
+#============================================================
+
+
+#============================================================
+def apply_symm_XH(vin, c, Sx, Sy, Sz, S_cross, max_order=10, tol=1E-10):
+    '''
+    For symmetric orthogonalization, X is Hermitian.
+    '''
+    
+    return apply_symm_X(vin, c, Sx, Sy, Sz, S_cross, max_order, tol)
+#============================================================
+
+
+#============================================================
+def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, max_order=15, 
+                         tol=1E-10, solver='propack', efield=None, verb=0):
     '''
     Calculates the expansion coefficients of effective tPW. Good for small and large number
     of 3D k points.
     '''
-
-    #--------------------------------------------------------
-    def _apply_E(vin, Sx, Sy, Sz, S_cross):
-
-        '''
-        Apply E on a vector where E = S_proj_norm - I.
-
-        Sx, Sy, Sz:
-          The region-summed overlap matrices among the x, y, and z parts of the tPWs,
-          respectively. They can be calculated using ovlp_tpw_1d.
-        '''
-
-        Sx_diag = np.diag(Sx)
-        Sy_diag = np.diag(Sy)
-        Sz_diag = np.diag(Sz)
-
-        #==== Norm of the projected PWs ====#
-        norm = np.kron(np.kron(Sx_diag, Sy_diag), Sz_diag) - \
-            np.einsum('ij,ij->j', S_cross.conj(), S_cross)
-        norm = np.sqrt(norm.real)
-
-        #vv Do S_proj_norm vin = (1/norm S_proj 1/norm) vin
-        # where S_proj = Sx \oprod Sy \oprod Sz - S_cross^\dagger S_cross
-        vout = apply_3kron(Sx, Sy, Sz, vin/norm)     # Calculate S_tpw vin where S_tpw is half-normalized.
-        vout += - S_cross.conj().T @ (S_cross @ (vin/norm))
-        vout /= norm       # Full-normalization
-
-        #==== Substract I from S_proj_norm ====#
-        vout -= vin
-        
-        return vout
-    #--------------------------------------------------------
-    
-    #--------------------------------------------------------
-    def _apply_symm_X(vin, c, Sx, Sy, Sz, S_cross, max_order=10, tol=1E-10):
-        '''
-        S_cross:
-          <F_m|P_k> where F_m is an MO.
-        Sx, Sy, Sz:
-          The region-summed overlap matrices among the x, y, and z parts of the tPWs,
-          respectively. They can be calculated using ovlp_tpw_1d.
-        '''
-
-        icode = 1
-        vout = c[0] * vin
-        win = vin.copy()
-        for i in range(1, max_order+1):
-            wout = _apply_E(win, Sx, Sy, Sz, S_cross)
-            correction = c[i] * wout
-            vout += correction
-            cnorm = np.linalg.norm(correction)
-            if cnorm < tol:
-                icode = 0
-                break
-            win = wout.copy()
-                
-        return vout, cnorm, icode
-    #--------------------------------------------------------
-
-    #--------------------------------------------------------
-    def _apply_symm_XH(vin, c, Sx, Sy, Sz, S_cross, max_order=10, tol=1E-10):
-        '''
-        For symmetric orthogonalization, X is Hermitian.
-        '''
-        
-        return _apply_symm_X(vin, c, Sx, Sy, Sz, S_cross, max_order, tol)
-    #--------------------------------------------------------
 
     #--------------------------------------------------------
     def _apply_G(vin, Sx, Sy, Sz, S_cross, h1e_mol, h1e_cross, g2e_mmmm, g2e_mmmk, c, 
@@ -1572,7 +1650,7 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         assert (D_mol is None) == (D_cross is None), \
             '_apply_G: If either D_mol or D_cross is provided, the other one must be provided too.'
         
-        Xv, cnorm, icode = _apply_symm_X(vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+        Xv, cnorm, icode = apply_symm_X(vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
         assert icode == 0, \
             'The application of X on vin is not converged, try decreasing tol or ' + \
             f'increasing max_order. Correction norm = {cnorm:.6e}'
@@ -1638,13 +1716,13 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         
         #==== 1e part ====#
         h1e_vin = h1e_cross.conj().T @ vin[:nmo]
-        vout_1e_1, cnorm, icode = _apply_symm_XH(h1e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+        vout_1e_1, cnorm, icode = apply_symm_XH(h1e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
         assert icode == 0, \
             'Code 0. The application of X^H on vin is not converged, try decreasing tol or ' + \
             f'increasing max_order. Correction norm = {cnorm:.6e}'
         
         S_h1e_vin = S_cross.conj().T @ (h1e_mol.conj().T @ vin[:nmo])
-        vout_1e_2, cnorm, icode = _apply_symm_XH(S_h1e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+        vout_1e_2, cnorm, icode = apply_symm_XH(S_h1e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
         assert icode == 0, \
             'Code 1. The application of X^H on vin is not converged, try decreasing tol or ' + \
             f'increasing max_order. Correction norm = {cnorm:.6e}'
@@ -1655,13 +1733,13 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         #==== 2e part ====#
         if multi_el:
             g2e_vin = g2e_mmmk.conj().T @ vin[nmo:nmo+n3b]
-            vout_2e_1, cnorm, icode = _apply_symm_XH(g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+            vout_2e_1, cnorm, icode = apply_symm_XH(g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
             assert icode == 0, \
                 'Code 2. The application of X^H on vin is not converged, try decreasing tol or ' + \
                 f'increasing max_order. Correction norm = {cnorm:.6e}'
             
             S_g2e_vin = S_cross.conj().T @ (g2e_mmmm.conj().T @ vin[nmo:nmo+n3b])
-            vout_2e_2, cnorm, icode = _apply_symm_XH(S_g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
+            vout_2e_2, cnorm, icode = apply_symm_XH(S_g2e_vin.ravel(), c, Sx, Sy, Sz, S_cross, max_order, tol)
             assert icode == 0, \
                 'Code 3. The application of X^H on vin is not converged, try decreasing tol or ' + \
                 f'increasing max_order. Correction norm = {cnorm:.6e}'
@@ -1672,14 +1750,14 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         #==== Dipole part ====#
         if using_dipole:
             D_vin = D_cross.conj().T @ vin[nmo+n3b:]
-            vout_dip_1, cnorm, icode = _apply_symm_XH(D_vin.ravel(), c, Sx, Sy, Sz,
+            vout_dip_1, cnorm, icode = apply_symm_XH(D_vin.ravel(), c, Sx, Sy, Sz,
                                                       S_cross, max_order, tol)
             assert icode == 0, \
                 'Code 4. The application of X^H on vin is not converged, try decreasing ' + \
                 f'tol or increasing max_order. Correction norm = {cnorm:.6e}'
             
             S_D_vin = S_cross.conj().T @ (D_mol.conj().T @ vin[nmo+n3b:])
-            vout_dip_2, cnorm, icode = _apply_symm_XH(S_D_vin.ravel(), c, Sx, Sy, Sz,
+            vout_dip_2, cnorm, icode = apply_symm_XH(S_D_vin.ravel(), c, Sx, Sy, Sz,
                                                       S_cross, max_order, tol)
             assert icode == 0, \
                 'Code 5. The application of X^H on vin is not converged, try decreasing ' + \
@@ -1835,7 +1913,7 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         n3b = 0
         g2e_mmmk = None
 
-    print('nmo, n3b, nk', nmo, n3b, nk, flush=True)
+    #print('nmo, n3b, nk', nmo, n3b, nk, flush=True)
 
 
     #==== Define G and G^H linear operators ====#
@@ -1862,7 +1940,7 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
     
     #==== Solve the iterative SVD ====#
     Aop = LinearOperator(shape=(nmo+n3b+ndip, nk), matvec=apply_G, rmatvec=apply_GH, dtype=complex)
-    _, sv, Vh = svds(Aop, k=nsv, which="LM", solver="propack", return_singular_vectors="vh",
+    _, sv, Vh = svds(Aop, k=nsv, which="LM", solver=solver, return_singular_vectors="vh",
                      tol=1e-8)
     
     #==== Construct the transformation matrix ====#
@@ -1873,11 +1951,11 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
         phase_factor = get_phase_ref(B[:,i])
         B[:,i] = phase_factor.conjugate() * B[:,i]
 
-        
+
     #==== Calculate the coefficients ====#
     d_eff = np.zeros((nk,len(sv)), dtype=complex)
     for i in range(len(sv)):
-        d_eff[:,i], cnorm, icode = _apply_symm_X(B[:,i], cc, Sx, Sy, Sz, S_cross, max_order, tol)
+        d_eff[:,i], cnorm, icode = apply_symm_X(B[:,i], cc, Sx, Sy, Sz, S_cross, max_order, tol)
         assert icode == 0, \
             f'Code B-{i}. The application of X^H on vin is not converged, try decreasing tol or ' + \
             f'increasing max_order. Correction norm = {cnorm:.6e}'
@@ -1887,6 +1965,430 @@ def get_effective_tpw_mv(mol, nsv, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w,
 #============================================================
 
 
+#============================================================
+def get_effective_tpw(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, max_order=15, 
+                      tol=1E-10, sv_thr=-1, efield=None, verb=0):
+
+    '''
+    Applies X on columns of input vin at once, while get_effective_tpw_mv applies on one column
+    at a time.
+    '''
+    
+    Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
+    norm = np.sqrt(Volume)
+    nao, nmo = cf.shape
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+    nk = len(pw_k)
+
+
+    #==== Calculate <MO|h_1e|MO> matrices ====#
+    T_mol_ao = mol.intor('int1e_kin_sph')
+    V_mol_ao = mol.intor('int1e_nuc_sph')
+    h1e_mol = cf.T @ (T_mol_ao + V_mol_ao) @ cf
+
+    
+    #==== Calculate <MO|D_i|MO> ====#
+    if efield is not None:
+        D_mol_ao = np.einsum('d, dij -> ij', efield, mol.intor('int1e_r_sph'))
+        D_mol = cf.T @ D_mol_ao @ cf
+    else:
+        D_mol = None
+
+        
+    #==== Calculate (MO MO|MO MO) ====#
+    multi_el = sum(mol.nelec) >= 2
+    if multi_el:
+        g2e_mmmm = ao2mo.kernel(mol, cf, intor='int2e_sph', aosym='s2ij')
+        #^^ g2e_mmmm is a matrix, 's2ij' means the first two indices form independent pairs,
+        # nao*(nao+1)/2. The last two indices  cover all pairs, nao*nao.
+        g2e_mmmm = g2e_mmmm.reshape((nmo*g2e_mmmm.shape[0], nmo), order='F')
+        #^^ At input, g2e_mmmm is a matrix of shape (nmo*(nmo+1)/2, nmo^2), so, we use order='F' to match
+        # the index ordering of the rows of g2e_mmmm to that of g2e_mmmk. In this reordering, the first nmo
+        # columns are stacked on top of each other to form the first column of the reordered matrix. The
+        # remaining columns are reordered accordingly.
+    else:
+        g2e_mmmm = None
+
+
+    #==== Calculate <AO|tPW>, <AO|h_1e|tPW>, <AO|D_i|tPW>, and (tPW AO|AO AO) ====#
+    if INTS_ALGO == 'xa':
+        S_cross_ao = aopw_xa.ao_pw_ovlp(mol, pw_k) / norm
+        pw_kin = 0.5 * np.einsum("pi,pi->p", pw_k, pw_k)
+        T_cross_ao = pw_kin[None,:] * S_cross_ao
+        V_cross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
+        if multi_el:
+            g2e_kbbb = aopw_xa.int_2e(mol, pw_k, set(['kbbb']), pw_norm=1/norm)
+            sortid = aopw_xa.sort_kbbb(g2e_kbbb, nao)
+            g2e_kbbb = [g2e_kbbb[i] for i in sortid]
+        else:
+            g2e_kbbb = None
+        if efield is not None:
+            D_cross_ao = np.einsum('d, dij -> ij', efield,
+                                   aopw_xa.ao_pw_dipole(mol, pw_k) / norm,
+                                   optimize=True)
+    elif INTS_ALGO == 'xn':
+        with aopw_xn.prepare(mol) as opt:
+            S_cross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
+            T_cross_ao = aopw_xn.kin(mol, pw_k, opt=opt).T / norm
+            V_cross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
+            if multi_el:
+                bkbb = aopw_xn.gpgg(mol, pw_k, opt=opt)
+            if efield is not None:
+                #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
+                D_cross_ao = np.einsum('d, dij -> ij', efield,
+                                       aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm,
+                                       optimize=True)
+
+        if multi_el:
+            g2e_kbbb = []
+            for k in range(nk):
+                for p in range(nao):
+                    for q in range(nao):
+                        for r in range(q+1):
+                            g2e_kbbb.append(INT2e((nao+k, p, q, r), bkbb[k,p,q,r].conj()/norm))
+        else:
+            g2e_kbbb = None
+
+
+    #==== Calculate <MO|tPW>, <MO|h_1e|tPW>, <MO|D_i|tPW>, and (MO MO|MO tPW) ====#
+    S_cross = cf.T @ S_cross_ao
+    h1e_cross = cf.T @ (T_cross_ao + V_cross_ao)
+    if efield is not None:
+        D_cross = cf.T @ D_cross_ao
+    else:
+        D_cross = None
+    if multi_el:
+        sortid_2e = aopw_xa.sort_kbbb(g2e_kbbb, nao)
+        g2e_kmmm = aopw_xa.int2e_ao2mo_kbbb(cf, [g2e_kbbb[i] for i in sortid_2e], nk)
+        sortid_2e = aopw_xa.sort_kbbb(g2e_kmmm, nmo)
+        n3b = round(len(g2e_kbbb)/nk)
+        g2e_mmmk = np.array([g2e_kmmm[i].value.conj() for i in sortid_2e]).reshape((n3b,nk), order='F')
+        #^^ (mm|mk) = (mm|km)* = (km|mm)*
+        #^^ g2e_mmmk is a matrix where the columns identify PWs and the rows identify groups
+        # of three MOs. Since k is the slowest moving index in g2e_kmmm, doing reshape((n3b,nk), order='F')
+        # as above rearrange g2e_kmmm into a matrix where a given column is associated to a particular k and
+        # a particular row corresponds to three-MO index (q,r,s) with q and r running from 0 to nmo-1 and s
+        # from 0 to r.
+    else:
+        n3b = 0
+        g2e_mmmk = None
+
+        
+    #==== Calculate the 1e and 2e parts of coupling matrix ====#
+    cc = get_binom(max_order)
+    Sx = np.sum( ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w), axis=0 )
+    Sy = np.sum( ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w), axis=0 )
+    Sz = np.sum( ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w), axis=0 )
+
+
+    #==== Build the coupling matrix ====#
+    vin = (h1e_cross - h1e_mol @ S_cross).conj().T
+    if multi_el:
+        vin_ = (g2e_mmmk - g2e_mmmm @ S_cross).conj().T
+        vin = np.hstack((vin, vin_))
+    if efield is not None:
+        vin_ = (D_cross - D_mol @ S_cross).conj().T
+        vin = np.hstack((vin, vin_))
+        
+    vout, cnorm, icode = apply_symm_XH(vin, cc, Sx, Sy, Sz, S_cross, max_order=max_order, tol=tol)
+    assert icode == 0, \
+        'a1. The application of X^H on vin is not converged, try decreasing tol or ' + \
+         f'increasing max_order. Correction norm = {cnorm:.6e}'
+    #import tPW.tools.tools as tpwtools
+    #Sprojv = partial(tpwtools.apply_Sproj,
+    #                  Sx=Sx, Sy=Sy, Sz=Sz, S_cross=S_cross)
+    #vout = tpwtools.apply_symm_X_v2(Sprojv, vin, 12)
+
+
+    #==== SVD ====#
+    U, sv, Vt = scipy.linalg.svd(vout.conj().T, full_matrices=False)
+    print('G error = ', np.max(np.abs(U @ np.diag(sv) @ Vt - vout.conj().T)), flush=True)
+
+
+    #==== Calculate the MO and tPW coefficients of ePW ====#
+    B = Vt[sv>sv_thr,:].conj().T
+    for i in range(B.shape[1]):
+        phase_factor = get_phase_ref(B[:,i])
+        B[:,i] = phase_factor.conjugate() * B[:,i]
+
+        
+    Icheck = B.conj().T @ B
+    ds = np.trace(Icheck)
+    mask = ~np.eye(Icheck.shape[0], dtype=bool)
+    ods = np.max(np.abs(Icheck)[mask])
+    print('B ds, ods = ', ds, ods)
+    
+
+
+    d_eff, cnorm, icode = apply_symm_X(B, cc, Sx, Sy, Sz, S_cross, max_order, tol)
+    assert icode == 0, \
+        f'Code B1. The application of X^H on vin is not converged, try decreasing tol or ' + \
+        f'increasing max_order. Correction norm = {cnorm:.6e}'
+    #d_eff = tools.apply_symm_X_v2(Sprojv, B, 12)
+    e_eff = - S_cross @ d_eff
+    
+    return sv, d_eff, e_eff
+#============================================================
+
+
+#============================================================
+def get_effective_tpw_dip(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, efield, max_order=15,
+                          tol=1E-10, sv_thr=-1, verb=0):
+
+    print('Using dipole coupling matrix', flush=True)
+    Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
+    norm = np.sqrt(Volume)
+    nao, nmo = cf.shape
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+
+
+    
+    #==== Calculate <MO|D_i|MO> ====#
+    D_mol_ao = np.einsum('d, dij -> ij', efield, mol.intor('int1e_r_sph'))
+    D_mol = cf.T @ D_mol_ao @ cf
+
+
+    #==== Calculate <AO|tPW>, <AO|h_1e|tPW>, <AO|D_i|tPW>, and (tPW AO|AO AO) ====#
+    if INTS_ALGO == 'xa':
+        S_cross_ao = aopw_xa.ao_pw_ovlp(mol, pw_k) / norm
+        D_cross_ao = np.einsum('d, dij -> ij', efield,
+                                   aopw_xa.ao_pw_dipole(mol, pw_k) / norm,
+                                   optimize=True)
+    elif INTS_ALGO == 'xn':
+        with aopw_xn.prepare(mol) as opt:
+            S_cross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
+            D_cross_ao = np.einsum('d, dij -> ij', efield,
+                                   aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm,
+                                   optimize=True)
+
+
+    #==== Calculate <MO|tPW>, <MO|h_1e|tPW>, <MO|D_i|tPW>, and (MO MO|MO tPW) ====#
+    S_cross = cf.T @ S_cross_ao
+    D_cross = cf.T @ D_cross_ao
+
+        
+    #==== Calculate the 1e and 2e parts of coupling matrix ====#
+    cc = get_binom(max_order)
+    Sx = np.sum( ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w), axis=0 )
+    Sy = np.sum( ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w), axis=0 )
+    Sz = np.sum( ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w), axis=0 )
+
+
+    #==== Build the coupling matrix ====#
+    vin = (D_cross - D_mol @ S_cross).conj().T
+
+        
+    vout, cnorm, icode = apply_symm_XH(vin, cc, Sx, Sy, Sz, S_cross, max_order=max_order, tol=tol)
+    assert icode == 0, \
+        'a1. The application of X^H on vin is not converged, try decreasing tol or ' + \
+         f'increasing max_order. Correction norm = {cnorm:.6e}'
+    #import tPW.tools.tools as tpwtools
+    #Sprojv = partial(tpwtools.apply_Sproj,
+    #                  Sx=Sx, Sy=Sy, Sz=Sz, S_cross=S_cross)
+    #vout = tpwtools.apply_symm_X_v2(Sprojv, vin, 12)
+
+
+    #==== SVD ====#
+    U, sv, Vt = scipy.linalg.svd(vout.conj().T, full_matrices=False)
+    print('G error = ', np.max(np.abs(U @ np.diag(sv) @ Vt - vout.conj().T)), flush=True)
+
+
+    #==== Calculate the MO and tPW coefficients of ePW ====#
+    B = Vt[sv>sv_thr,:].conj().T
+    for i in range(B.shape[1]):
+        phase_factor = get_phase_ref(B[:,i])
+        B[:,i] = phase_factor.conjugate() * B[:,i]
+
+        
+    Icheck = B.conj().T @ B
+    ds = np.trace(Icheck)
+    mask = ~np.eye(Icheck.shape[0], dtype=bool)
+    ods = np.max(np.abs(Icheck)[mask])
+    print('B ds, ods = ', ds, ods)
+    
+
+
+    d_eff, cnorm, icode = apply_symm_X(B, cc, Sx, Sy, Sz, S_cross, max_order, tol)
+    assert icode == 0, \
+        f'Code B1. The application of X^H on vin is not converged, try decreasing tol or ' + \
+        f'increasing max_order. Correction norm = {cnorm:.6e}'
+    #d_eff = tools.apply_symm_X_v2(Sprojv, B, 12)
+    e_eff = - S_cross @ d_eff
+    
+    return sv, d_eff, e_eff
+#============================================================
+
+
+#============================================================
+def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6,
+           rtol=1e-13, atol=1e-13, rtol0=1e-10, atol0=1e-10):
+    
+    labels0 = labels.lower()
+
+    Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
+    norm = np.sqrt(Volume)
+    nao, nmo = cf_mo.shape
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+
+    #==== Calculates <AO|O|tPW> for various operators O ====#
+    if INTS_ALGO == 'xa':
+        if 's' or 't' in labels0:
+            Scross_ao = aopw_xa.ao_pw_ovlp(mol, pw_k) / norm
+        if 'v' in labels0:
+            Vcross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
+        if 'd' in labels0:
+            Dcross_ao = aopw_xa.ao_pw_dipole(mol, pw_k) / norm
+    elif INTS_ALGO == 'xn':
+        with aopw_xn.prepare(mol) as opt:
+            if 's' or 't' in labels0:
+                Scross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
+            if 'v' in labels0:
+                Vcross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
+            if 'd' in labels0:
+                #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
+                Dcross_ao = aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm
+
+    #==== Calculates <AO|T_i|tPW> for i=x,y,z ====#
+    if 't' in labels0:
+        Tcross_ao = np.array( [np.outer(np.ones(nao), pw_k[:,i]**2/2) * Scross_ao for i in range(3)] )
+
+                
+    Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
+    Sx_ = np.sum(Sx, axis=0)
+    Sy = ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
+    Sy_ = np.sum(Sy, axis=0)
+    Sz = ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
+    Sz_ = np.sum(Sz, axis=0)
+    print('here2', flush=True)
+
+    #------------------------------------------------------------------------
+    def _get_transformed_ovlp():
+        #==== Calculates <AO|AO> ====#
+        Smol_ao = mol.intor('int1e_ovlp_sph')
+        
+        #==== Transforms to <MO|MO> and <MO|tPW> ====#
+        time0 = time.time()
+        Smol = cf_mo.T @ Smol_ao @ cf_mo
+        Scross = cf_mo.T @ Scross_ao
+        print('Computation of S part1 %.3f s' % (time.time() - time0), flush=True)
+
+        #==== Calculates <tPW_i|tPW_i> for i=x,y,z ====#
+        Stpw = (Sx_, Sy_, Sz_)
+
+        time0 = time.time()
+        Sout = transform_block(cf_b, Smol, Scross, Stpw)
+        print('Computation of S part2 %.3f s' % (time.time() - time0), flush=True)
+        return Sout
+    #------------------------------------------------------------------------
+    
+    #------------------------------------------------------------------------
+    def _get_transformed_kin():
+        #==== Calculates <AO|T|AO> ====#
+        Tmol_ao = - np.array( [mol.intor('int1e_ipipovlp', comp=9).reshape(3, 3, nao, nao)[i,i,:,:]
+                            for i in range(3)] ) / 2
+
+        #==== Transforms to <MO|T|MO> and <MO|T|tPW> ====#
+        Tmol = np.zeros((3,nmo,nmo))
+        Tcross = np.zeros((3,nmo,Tcross_ao.shape[2]), dtype=complex)
+        for i in range(3):
+            Tmol[i,:,:] = cf_mo.T @ Tmol_ao[i,:,:] @ cf_mo
+            Tcross[i,:,:] = cf_mo.T @ Tcross_ao[i,:,:]
+
+        #==== Calculates <tPW_i|T_i|tPW_i> for i=x,y,z ====#
+        Tx_tpw = kin_tpw_1d(kxvec, w, Sreg=Sx)
+        Ty_tpw = kin_tpw_1d(kyvec, w, Sreg=Sy)
+        Tz_tpw = kin_tpw_1d(kzvec, w, Sreg=Sz)
+        Ttpw = ((Tx_tpw, Sy_, Sz_),
+                (Sx_, Ty_tpw, Sz_),
+                (Sx_, Sy_, Tz_tpw))
+
+        #==== Calculates final T in cf_b rep. ====#
+        T = np.zeros((cf_b.shape[1],cf_b.shape[1]), dtype=complex)
+        for i in range(3):
+            T += transform_block(cf_b, Tmol[i], Tcross[i], Ttpw[i])
+
+        return T
+    #------------------------------------------------------------------------
+
+    #------------------------------------------------------------------------
+    def _get_transformed_vnuc():
+        #==== Calculates <AO|V|AO> ====#
+        Vmol_ao = mol.intor('int1e_nuc_sph')
+
+        #==== Transforms to <MO|V|MO> and <MO|V|tPW> ====# 
+        Vmol = cf_mo.T @ Vmol_ao @ cf_mo
+        Vcross = cf_mo.T @ Vcross_ao
+
+        #==== Calculates <tPW|V|tPW> ====#
+        nks = (len(kxvec), len(kyvec), len(kzvec))
+        qint = (kxvec[1]-kxvec[0],
+                kyvec[1]-kyvec[0],
+                kzvec[1]-kzvec[0])
+        nM = (2*nks[0], 2*nks[1], 2*nks[2])
+        Zn = mol.atom_charge(0)
+        ctr = mol.atom_coord(0)
+        Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
+                                            nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+        #Vcirc = np.zeros(nM)
+
+        print('Computation of VVV', flush=True)
+        return transform_block_toeplitz(cf_b, Vmol, Vcross, Vcirc, nks)
+    #------------------------------------------------------------------------
+
+    #------------------------------------------------------------------------
+    def _get_transformed_dip():
+        #==== Calculates <AO|D|AO> ====#
+        Dmol_ao = mol.intor('int1e_r_sph', comp=3)
+
+        #==== Transforms to <MO|D|MO> and <MO|D|tPW> ====#
+        Dmol = np.zeros((3,nmo,nmo))
+        Dcross = np.zeros((3,nmo,Dcross_ao.shape[2]), dtype=complex)
+        for i in range(3):
+            Dmol[i,:,:] = cf_mo.T @ Dmol_ao[i,:,:] @ cf_mo
+            Dcross[i,:,:] = cf_mo.T @ Dcross_ao[i,:,:]
+
+        #==== Calculates <tPW_i|D_i|tPW_i> for i=x,y,z ====#
+        Dx_tpw = dip_tpw_1d(kxvec, xlim[0], xlim[1], w, Sreg=Sx)
+        Dy_tpw = dip_tpw_1d(kyvec, ylim[0], ylim[1], w, Sreg=Sy)
+        Dz_tpw = dip_tpw_1d(kzvec, zlim[0], zlim[1], w, Sreg=Sz)
+        Dtpw = ((Dx_tpw, Sy_, Sz_),
+                (Sx_, Dy_tpw, Sz_),
+                (Sx_, Sy_, Dz_tpw))
+
+        #==== Calculates final D in cf_b rep. ====#
+        D = np.zeros((3,cf_b.shape[1],cf_b.shape[1]), dtype=complex)
+        for i in range(3):
+            D[i,:,:] = transform_block(cf_b, Dmol[i], Dcross[i], Dtpw[i])
+            
+        return D
+    #------------------------------------------------------------------------
+
+    outputs = {}
+    
+    if 's' in labels0:
+        time0 = time.time()
+        outputs['s'] = _get_transformed_ovlp()
+        print('Computation of S takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 't' in labels0:
+        time0 = time.time()
+        outputs['t'] = _get_transformed_kin()
+        print('Computation of T takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'v' in labels0:
+        time0 = time.time()
+        outputs['v'] = _get_transformed_vnuc()
+        print('Computation of V takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'd' in labels0:
+        time0 = time.time()
+        outputs['d'] = _get_transformed_dip()
+        print('Computation of D takes %.3f s' % (time.time() - time0), flush=True)
+
+    return outputs
+#============================================================
+
+    
 #============================================================
 def compare_pyscf(mol, cf, pw_k):
 
@@ -1988,15 +2490,18 @@ def analyze(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf, mv=True, **kwargs
 
     #--------------------------------------------------------
     def _print_ortho_gen(cf_b, S_mol, S_cross, S_tpw:tuple):
-        nb = cf_b.shape[1]
+        
+        Svec = cf_b.conj().T @ mvmul_block(cf_b, S_mol, S_cross, S_tpw)
+        ds = np.trace(Svec)
+        
+        #mask = ~np.eye(Svec.shape[0], dtype=bool)
+        #ods = np.max(np.abs(Svec)[mask])
 
-        ds = complex(0.0, 0.0)
+        nb = cf_b.shape[1]
         max_offdiag = 0.0
         for j in range(nb):       # loop over columns of the overlaps of cf_b
-            Av = mvmul_block(cf_b[:,j], S_mol, S_cross, S_tpw)
-            ds += np.vdot(cf_b[:,j], Av)
             for i in range(j):           # loop over rows of the overlaps of cf_b
-                ods0 = np.vdot(cf_b[:,i], Av)
+                ods0 = Svec[i,j]
                 if np.abs(ods0) > max_offdiag:
                     max_offdiag = np.abs(ods0)
                     ods = ods0
@@ -2123,11 +2628,16 @@ def analyze(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf, mv=True, **kwargs
 
         #==== AO to MO transformation ====#
         #vv transform the *_mol and *_cross matrices above from AO to MO rep.
-        for M in (S_mol, P_mol[0], P_mol[1], P_mol[2], P2_mol[0], P2_mol[1], P2_mol[2]):
-            M[:] = cf.T @ M @ cf     # [:] enables in-place modification
-        for M in (S_cross, P_cross[0], P_cross[1], P_cross[2], P2_cross[0], P2_cross[1],
-                  P2_cross[2]):
-            M[:] = cf.T @ M         # [:] enables in-place modification
+        S_mol = cf.T @ S_mol @ cf
+        P_mol = np.array([cf.T @ M @ cf for M in P_mol])
+        P2_mol = np.array([cf.T @ M @ cf for M in P2_mol])
+        #for M in (S_mol, P_mol[0], P_mol[1], P_mol[2], P2_mol[0], P2_mol[1], P2_mol[2]):
+        #    M[:] = cf.T @ M @ cf     # [:] enables in-place modification
+        S_cross = cf.T @ S_cross
+        P_cross = np.array([cf.T @ M for M in P_cross])
+        P2_cross = np.array([cf.T @ M for M in P2_cross])
+        #for M in (S_cross, P_cross[0], P_cross[1], P_cross[2], P2_cross[0], P2_cross[1], P2_cross[2]):
+        #    M[:] = cf.T @ M         # [:] enables in-place modification
         
     else:
         S = get_ovlp(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf=cf)
