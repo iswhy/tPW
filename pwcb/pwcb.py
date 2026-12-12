@@ -576,119 +576,138 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
 #=====================================================================
 
 
-#later #===============================================================
-#later def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0, nu0=6, rtol=1e-13,
-#later                            atol=1e-13, rtol0=1e-10, atol0=1e-10, larget=True, verb=0):
-#later 
-#later     '''
-#later     larget:
-#later       If True (default), the matrix elements include a contribution from the large-t part of F.
-#later       Otherwise, this contribution is set to zero. The case of larget=False is mainly used for
-#later       debugging.
-#later     '''
-#later     
-#later     # The the first index of the cc arrays (ccx, ccy, and ccz) below runs from the most negative
-#later     # q value through the most positive q value. If the dependence of cc on q=k2-k1 is viewed as
-#later     # a matrix whose row and column correspond to k1 and k2, respectively, cc contains the first
-#later     # row starting from the right-most element to the left-most element, then down along the first
-#later     # column to the bottom-most element. So, the length of cc is 2*nk-1. For any Cartesian
-#later     # component below, the following indexing applies:
-#later     # ---------------------------------------
-#later     # i (loop)   cc row number        q value
-#later     # ---------------------------------------
-#later     #  -(nk-1)               0   -(nk-1)*qint
-#later     #      ...             ...            ...
-#later     #       -1          nk - 2          -qint
-#later     #        0          nk - 1              0
-#later     #                   nk + 0          +qint
-#later     #                      ...            ...
-#later     #                 2*nk - 1   +(nk-1)*qint
-#later 
-#later     #OLD ccx_q = np.linspace(-(nk[0]-1)*qint[0], +(nk[0]-1)*qint[0], 2*nk[0]-1)
-#later     #OLD ccy_q = np.linspace(-(nk[1]-1)*qint[1], +(nk[1]-1)*qint[1], 2*nk[1]-1)
-#later     #OLD ccz_q = np.linspace(-(nk[2]-1)*qint[2], +(nk[2]-1)*qint[2], 2*nk[2]-1)
-#later 
-#later     ccx_q = np.hstack((np.linspace(                 0, -(nk[0]-1)*qint[0],   nk[0]),
-#later                        np.linspace(+(nk[0]-1)*qint[0],            qint[0], nk[0]-1)))
-#later     ccy_q = np.hstack((np.linspace(                 0, -(nk[1]-1)*qint[1],   nk[1]),
-#later                        np.linspace(+(nk[1]-1)*qint[1],            qint[1], nk[1]-1)))
-#later     ccz_q = np.hstack((np.linspace(                 0, -(nk[2]-1)*qint[2],   nk[2]),
-#later                        np.linspace(+(nk[2]-1)*qint[2],            qint[2], nk[2]-1)))
-#later 
-#later 
-#later 
-#later     #-----------------------------------------
-#later     def _get_cc_id(i_, nk_, nM_):
-#later         '''
-#later         Maps an index of the circulant matrix (0 <= i_ <= nM_) to the corresponding index
-#later         of the cc matrices above (iq_).
-#later         '''
-#later         assert i_ >= 0 and i_ <= nM_-1
-#later         if i_ <= nk_-1:
-#later             iq_ = i_
-#later         elif i_ >= nM_ - nk_ + 1:
-#later             iq_ = i_ - (nM_ - 2*nk_ + 1)
-#later         else:
-#later             iq_ = None          # Padding elements
-#later         return iq_
-#later     #-----------------------------------------
-#later 
-#later     
-#later     #==== Build the 3D circulant tensor ====#
-#later     
-#later     if verb >= 1:
-#later         time0 = time.time()
-#later     qvec = np.zeros((nM[0]*nM[1]*nM[2], 3))
-#later     ii = 0
-#later     for i in range(nM[0]):
-#later         iq = _get_cc_id(i, nk[0], nM[0])
-#later         
-#later         for j in range(nM[1]):
-#later             jq = _get_cc_id(j, nk[1], nM[1])
-#later             
-#later             for k in range(nM[2]):
-#later                 kq = _get_cc_id(k, nk[2], nM[2])
-#later 
-#later                 if all([idq is not None for idq in (iq,jq,kq)]):
-#later                     qvec[ii,:] = np.array([ccx_q[iq], ccy_q[jq], ccz_q[kq]])
-#later                     ii += 1
-#later                     #print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
-#later                     #      f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
-#later                         
-#later                     
-#later 
-#later     larget_part_q0 = vnuc_elm_q0(c, xlim, ylim, zlim, w, nu=nu0, atol=atol0, rtol=rtol0)
-#later     if larget:
-#later         larget_part = 2 * np.sqrt(np.pi**3) * np.exp(1j*np.dot(qvec[1:],c)) / np.linalg.norm(qvec[1:], axis=0)**2
-#later     else:
-#later         larget_part = np.zeros(nM[0]*nM[1]*nM[2]-1)
-#later     larget_part = np.hstack((larget_part_q0, larget_part))
-#later 
-#later     #------------------------
-#later     def _calc_F(t, c, xlim, ylim, zlim, w, qx, qy, qz, smallt, nfactor):        
-#later         return exact.calc_F(t, c, xlim, ylim, zlim, w, np.array([qx,qy,qz]), smallt, nfactor)
-#later     #------------------------
-#later     
-#later     
-#later     smallt_results = tanhsinh(_calc_F, 0.0, np.inf,
-#later                               args=(c, xlim, ylim, zlim, w, qvec[1:,0], qvec[1:,1], qvec[1:,2],
-#later                                     True, 1.0)
-#later                               rtol=rtol, atol=atol)
-#later     smallt_part = [complex(0.0, 0.0)] + [intgl for intgl in smallt_results.integral]
-#later     smallt_part = np.array(smallt_part)
-#later     status_smallt = [sc for sc in smallt_results.success]
-#later     if not all(status_smallt):
-#later         raise ValueError('Some computations of smallt_part did not converge.')
-#later 
-#later     prefactor = - Zn * 2 / np.sqrt(np.pi) / nfactor
-#later     Cr = prefactor * (larget_part + smallt_part).reshape(nM)
-#later 
-#later     
-#later     if verb >= 1:
-#later         print('Tanhsinh elapsed time = %.3f s' % (time.time() - time0), flush=True)
-#later         
-#later     return Cr
-#later #=====================================================================
+#===============================================================
+def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0, nu0=6, rtol=1e-13,
+                           atol=1e-13, rtol0=1e-10, atol0=1e-10, larget=True, lblock=500, verb=0):
+
+    '''
+    larget:
+      If True (default), the matrix elements include a contribution from the large-t part of F.
+      Otherwise, this contribution is set to zero. The case of larget=False is mainly used for
+      debugging.
+    '''
+    
+    # The the first index of the cc arrays (ccx, ccy, and ccz) below runs from the most negative
+    # q value through the most positive q value. If the dependence of cc on q=k2-k1 is viewed as
+    # a matrix whose row and column correspond to k1 and k2, respectively, cc contains the first
+    # row starting from the right-most element to the left-most element, then down along the first
+    # column to the bottom-most element. So, the length of cc is 2*nk-1. For any Cartesian
+    # component below, the following indexing applies:
+    # ---------------------------------------
+    # i (loop)   cc row number        q value
+    # ---------------------------------------
+    #  -(nk-1)               0   -(nk-1)*qint
+    #      ...             ...            ...
+    #       -1          nk - 2          -qint
+    #        0          nk - 1              0
+    #                   nk + 0          +qint
+    #                      ...            ...
+    #                 2*nk - 1   +(nk-1)*qint
+
+    qx = np.hstack((np.linspace(                 0, -(nk[0]-1)*qint[0],   nk[0]),
+                    np.linspace(+(nk[0]-1)*qint[0],            qint[0], nk[0]-1)))
+    qy = np.hstack((np.linspace(                 0, -(nk[1]-1)*qint[1],   nk[1]),
+                    np.linspace(+(nk[1]-1)*qint[1],            qint[1], nk[1]-1)))
+    qz = np.hstack((np.linspace(                 0, -(nk[2]-1)*qint[2],   nk[2]),
+                    np.linspace(+(nk[2]-1)*qint[2],            qint[2], nk[2]-1)))
+
+
+
+    #-----------------------------------------
+    def _get_cc_id(i_, nk_, nM_):
+        '''
+        Maps an index of the circulant matrix (0 <= i_ <= nM_-1) to the corresponding index
+        of the cc matrices above (iq_).
+        '''
+        assert i_ >= 0 and i_ <= nM_-1
+        if i_ <= nk_-1:
+            iq_ = i_
+        elif i_ >= nM_ - nk_ + 1:
+            iq_ = i_ - (nM_ - 2*nk_ + 1)
+        else:
+            iq_ = None          # Padding elements
+        return iq_
+    #-----------------------------------------
+
+    
+    #==== Build the 3D circulant tensor ====#
+    
+    if verb >= 1:
+        time0 = time.time()
+        
+    qx1 = np.ones_like(qx)
+    qy1 = np.ones_like(qy)
+    qz1 = np.ones_like(qz)
+    qvecs =  np.hstack((np.kron(np.kron(qx, qy1), qz1)[:,None],
+                        np.kron(np.kron(qx1, qy), qz1)[:,None],
+                        np.kron(np.kron(qx1, qy1), qz)[:,None]))
+    n_allq = qvecs.shape[0]
+                    
+
+    larget_part_q0 = vnuc_elm_q0(c, xlim, ylim, zlim, w, nu=nu0, atol=atol0, rtol=rtol0)
+    if larget:
+        larget_part = 2 * np.sqrt(np.pi**3) * np.exp(1j*np.dot(qvecs[1:,:],np.ravel(c))) / \
+            np.linalg.norm(qvecs[1:,:], axis=1)**2
+    else:
+        larget_part = np.zeros(n_allq-1)
+    larget_part = np.hstack( (larget_part_q0, np.ravel(larget_part)) )
+
+    ##------------------------
+    #def _calc_F(t, c, xlim, ylim, zlim, w, qx, qy, qz, smallt, nfactor):        
+    #    return exact.calc_F(t, c, xlim, ylim, zlim, w, np.array([qx,qy,qz]), smallt, nfactor)
+    ##------------------------
+    
+
+    smallt_part = [complex(0.0, 0.0)]
+    nblocks = round(np.ceil((n_allq-1) / lblock))    # -1 in the numerator to exclude q=(0,0,0)
+    istart = 1
+    iend = min(1 + lblock, n_allq)
+    for i in range(nblocks):
+        qx_s = qvecs[istart:iend, 0]
+        qy_s = qvecs[istart:iend, 1]
+        qz_s = qvecs[istart:iend, 2]
+        smallt_results = tanhsinh(exact_test.calc_F, 0.0, np.inf,
+                                  args=(c, xlim, ylim, zlim, w, qx_s, qy_s, qz_s, True, 1.0)
+                                  rtol=rtol, atol=atol)
+        smallt_part += [intgl for intgl in smallt_results.integral]
+
+        status_smallt = [sc for sc in smallt_results.success]
+        if not all(status_smallt):
+            raise ValueError('Some computations of smallt_part did not converge.')
+
+        istart = iend
+        iend = min(istart + lblock, n_allq)
+        
+    smallt_part = np.array(smallt_part)
+
+    assert len(larget_part) == n_allq and len(smallt_part) == n_allq
+    Cr_nopads = prefactor * (larget_part + smallt_part).reshape((len(qx), len(qy), len(qz)))
+    
+
+    prefactor = - Zn * 2 / np.sqrt(np.pi) / nfactor
+    for i in range(nM[0]):
+        iq = _get_cc_id(i, nk[0], nM[0])
+        
+        for j in range(nM[1]):
+            jq = _get_cc_id(j, nk[1], nM[1])
+            
+            for k in range(nM[2]):
+                kq = _get_cc_id(k, nk[2], nM[2])
+
+                if all([idq is not None for idq in (iq,jq,kq)]):
+                    Cr[i,j,k] = Cr_nopads[iq,jq,kq]
+                    
+                    #print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
+                    #      f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
+
+    
+
+    
+    if verb >= 1:
+        print('Tanhsinh elapsed time = %.3f s' % (time.time() - time0), flush=True)
+        
+    return Cr
+#=====================================================================
 
 
 #=====================================================================
