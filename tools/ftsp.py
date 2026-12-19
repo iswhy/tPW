@@ -24,7 +24,7 @@ def time_step_to_seconds(dt: float, time_unit: str) -> float:
     )
 
 
-def get_window_weights(n_samples: int, window_name: str, tukey_alpha: float = 0.25) -> np.ndarray:
+def get_window_weights(n_samples: int, window_name: str, tukey_alpha: float = 0.25) -> tuple[np.ndarray, float]:
     """Return window weights of length n_samples and coherent-gain normalization factor."""
     name = window_name.lower()
     if name == "none":
@@ -112,17 +112,40 @@ def compute_ft_in_ev(
     return energy_ev, de_ev, magnitude, phase, n_pad, n_fft
 
 
+def export_spectrum_txt(
+    txt_path: str,
+    energy_ev: np.ndarray,
+    magnitude: np.ndarray,
+    phase: np.ndarray,
+    col_num: int,
+    deriv_order: int,
+    window_name: str,
+    pad_factor: float,
+    unwrap_phase: bool,
+) -> None:
+    """Export energy (eV), magnitude, and phase arrays to a whitespace-delimited text file."""
+    phase_col_desc = "unwrapped_phase_rad" if unwrap_phase else "phase_rad"
+    header = (
+        f"col={col_num} deriv={deriv_order} window={window_name} "
+        f"pad_factor={pad_factor} unwrap_phase={unwrap_phase}\n"
+        f"energy_ev magnitude {phase_col_desc}"
+    )
+    out_table = np.column_stack([energy_ev, magnitude, phase])
+    np.savetxt(txt_path, out_table, fmt="%.18e", header=header)
+
+
 def plot_ft_to_pdf(
     energy_ev: np.ndarray,
     magnitude: np.ndarray,
     phase: np.ndarray,
     max_energy_ev: float,
     output_pdf: str,
+    col_num: int = 4,
     linear_mag: bool = False,
     deriv_order: int = 0,
     unwrap_phase: bool = False,
-) -> None:
-    """Plot magnitude and phase vs. photon energy (eV) and export to PDF."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Plot magnitude and phase vs. photon energy (eV), export to PDF, and return sliced arrays."""
     mask = energy_ev <= max_energy_ev
     if not np.any(mask):
         raise ValueError(
@@ -139,14 +162,14 @@ def plot_ft_to_pdf(
     )
 
     mag_label = (
-        "Magnitude $|\\tilde{y}(E)|$"
+        f"Magnitude $|\\tilde{{y}}_{{{col_num}}}(E)|$"
         if deriv_order == 0
-        else f"Magnitude (deriv n={deriv_order})"
+        else f"Magnitude Col {col_num} (deriv n={deriv_order})"
     )
     title_text = (
-        "Fourier Transform of Column 4"
+        f"Fourier Transform of Column {col_num}"
         if deriv_order == 0
-        else f"Fourier Transform of Column 4 (Derivative Order n={deriv_order})"
+        else f"Fourier Transform of Column {col_num} (Derivative Order n={deriv_order})"
     )
 
     ax_mag.plot(e_sub, mag_sub, lw=1.2)
@@ -171,18 +194,20 @@ def plot_ft_to_pdf(
 
     fig.savefig(output_pdf, format="pdf")
     plt.close(fig)
+    return e_sub, mag_sub, phase_sub
 
 
 def main():
-    '''
-    Example usage:
-    python ftsp.py run.obs --dt 0.2 --time-unit as --max-ev 200.0 --window hann --pad-factor 2.5 --deriv 2 --unwrap-phase -o run.acc.pdf
-    '''
-
     parser = argparse.ArgumentParser(
-        description="Plot magnitude and phase of the FT of column 4 vs. energy in eV."
+        description="Plot magnitude and phase of the FT of a selected column vs. energy in eV."
     )
-    parser.add_argument("input_file", help="Path to 4-column temporal .txt file")
+    parser.add_argument("input_file", help="Path to temporal .txt file")
+    parser.add_argument(
+        "--column",
+        type=int,
+        default=4,
+        help="1-based column index to Fourier transform (default: 4)",
+    )
     parser.add_argument(
         "--dt", type=float, required=True, help="Time step interval between rows"
     )
@@ -246,16 +271,32 @@ def main():
         default="ft_spectrum.pdf",
         help="Output PDF filename (default: ft_spectrum.pdf)",
     )
+    parser.add_argument(
+        "--save-txt",
+        default=None,
+        help="Optional path to export energy (eV), magnitude, and phase as a text file",
+    )
+    parser.add_argument(
+        "--save-full-grid",
+        action="store_true",
+        help="With --save-txt, export full rfft grid up to Nyquist instead of clipping at --max-ev",
+    )
     args = parser.parse_args()
 
     data = np.loadtxt(args.input_file)
-    if data.ndim != 2 or data.shape[1] < 4:
+    if data.ndim != 2 or data.shape[1] < 1:
         raise ValueError(
-            f"Expected at least 4 columns in '{args.input_file}', "
+            f"Expected a 2D table with at least 1 column in '{args.input_file}', "
             f"got shape {data.shape}."
         )
+    if args.column < 1 or args.column > data.shape[1]:
+        raise ValueError(
+            f"--column {args.column} is out of range for '{args.input_file}' "
+            f"(file has {data.shape[1]} columns; use 1..{data.shape[1]})."
+        )
 
-    signal = data[:, 3]  # 0-indexed: 3 is the 4th column
+    col_idx = args.column - 1
+    signal = data[:, col_idx]
     dt_sec = time_step_to_seconds(args.dt, args.time_unit)
     energy_ev, de_ev, magnitude, phase, n_pad, n_fft = compute_ft_in_ev(
         signal,
@@ -271,6 +312,7 @@ def main():
     nyquist_ev = energy_ev[-1]
     scale_mode = "linear" if args.linear_mag else "log"
     print(f"Input samples (N): {signal.size}")
+    print(f"Selected column:   {args.column} (of {data.shape[1]})")
     print(f"Window function:   {args.window}")
     print(f"Trailing zeros:    {n_pad} (factor: {args.pad_factor})")
     print(f"Total FFT length:  {n_fft}")
@@ -281,16 +323,35 @@ def main():
     print(f"Magnitude scale:   {scale_mode}")
     print(f"Saving PDF to:     {args.output}")
 
-    plot_ft_to_pdf(
+    e_sub, mag_sub, phase_sub = plot_ft_to_pdf(
         energy_ev=energy_ev,
         magnitude=magnitude,
         phase=phase,
         max_energy_ev=args.max_ev,
         output_pdf=args.output,
+        col_num=args.column,
         linear_mag=args.linear_mag,
         deriv_order=args.deriv,
         unwrap_phase=args.unwrap_phase,
     )
+
+    if args.save_txt:
+        if args.save_full_grid:
+            e_out, mag_out, phase_out = energy_ev, magnitude, phase
+        else:
+            e_out, mag_out, phase_out = e_sub, mag_sub, phase_sub
+        export_spectrum_txt(
+            txt_path=args.save_txt,
+            energy_ev=e_out,
+            magnitude=mag_out,
+            phase=phase_out,
+            col_num=args.column,
+            deriv_order=args.deriv,
+            window_name=args.window,
+            pad_factor=args.pad_factor,
+            unwrap_phase=args.unwrap_phase,
+        )
+        print(f"Saving spectrum:   {args.save_txt} ({e_out.size} rows)")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import math, scipy, time
 import numpy as np
 from functools import partial
 from scipy.sparse.linalg import LinearOperator, svds
+from scipy.linalg import cho_factor, cho_solve
 from aopwints_xa import integral_mix_edit as aopw_xa
 import cint_gpw as aopw_xn
 from pyscf import scf, gto, ao2mo
@@ -139,7 +140,7 @@ def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
     vout1 += across @ vin[nmo:]
 
     vout2 = across.conj().T @ vin[:nmo]
-    vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
+    vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:,:], ndims)
 
     #fordebug time0 = time.time()
     #fordebug test1 = pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
@@ -286,6 +287,24 @@ def dip_tpw_1d(kvec, xl, xr, w, Sreg=None):
                 dip[i,i] += w*(Sreg[2][i,i] - Sreg[0][i,i])
                  
     return dip
+#============================================================
+
+
+#============================================================
+def momentum_tpw_1d(kvec, w, *, Sreg=None, xl=None, xr=None):
+
+    if Sreg is None:
+        if all([var is not None for var in (xl, xr, w)]):
+            Sreg = ovlp_tpw_1d(kvec, xl, xr, w)
+        else:
+            raise ValueError('If Sreg is not given or is None, all of xl, xr, and w' +
+                             'must be given.')
+
+    nk = len(kvec)
+    kfactor = np.outer(np.ones(nk), kvec)
+    kfactor = (kfactor + kfactor.T) / 2
+
+    return kfactor * np.sum(Sreg, axis=0)
 #============================================================
 
 
@@ -782,6 +801,46 @@ def get_vnuc_tpw(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, N, nu=4, nu0=6,
 #============================================================
 
 
+#=====================================================================
+def get_vnuc_3dtp(Zn, c, k1, k2, xlim, ylim, zlim, w, xgridl, ygridl, zgridl, Nx, Ny, Nz):
+
+    def _eval_1d_tpw_ovlp(q, lim:tuple, w0, grids):
+        f = np.zeros(len(grids), dtype=complex)
+        for i, x0 in enumerate(grids):
+            if x0 < lim[0]:
+                A = np.exp((x0-lim[0])/2/w0)
+            elif x0 >= lim[0] and x0 <= lim[1]:
+                A = 1.0
+            else:
+                A = np.exp(-(x0-lim[1])/2/w0)
+            f[i] = A**2 * np.exp(1j*q*x0) / (lim[1]-lim[0]+2*w0)
+        return f
+
+    xgrids = np.linspace(xgridl[0], xgridl[1], Nx)
+    tpwx = _eval_1d_tpw_ovlp(k2[0]-k1[0], xlim, w, xgrids)
+    ygrids = np.linspace(ygridl[0], ygridl[1], Ny)
+    tpwy = _eval_1d_tpw_ovlp(k2[1]-k1[1], ylim, w, ygrids)
+    zgrids = np.linspace(zgridl[0], zgridl[1], Nz)
+    tpwz = _eval_1d_tpw_ovlp(k2[2]-k1[2], zlim, w, zgrids)
+
+    dx = xgrids[1] - xgrids[0]
+    dy = ygrids[1] - ygrids[0]
+    dz = zgrids[1] - zgrids[0]
+    dV = dx * dy * dz
+
+    intgl = complex(0.0, 0.0)
+    for i, x0 in enumerate(xgrids):
+        print(i, intgl, flush=True)
+        for j, y0 in enumerate(ygrids):
+            for k, z0 in enumerate(zgrids):
+                rpos = np.abs([x0, y0, z0])
+                vnuc = -Zn / np.linalg.norm(rpos - c)
+                intgl += dV * tpwx[i] * tpwy[j] * tpwz[k] * vnuc
+        
+    return intgl
+#=====================================================================
+
+
 #============================================================
 def get_vnuc(mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf=None, Napp=10, nu=4, nu0=6, 
              rtol0=1E-10, atol0=1E-10):
@@ -1190,7 +1249,7 @@ def get_symm_X(S, max_order=10, tol=1E-10, enforce=True):
 #============================================================
 def orthogonalized_tpw(ortho, e_proj, canon_thr=1E-4, verb=0, *, S_tpw=None, kxvec=None, 
                        kyvec=None, kzvec=None, xlim=None, ylim=None, zlim=None, w=None,
-                       legacy=False, max_order=10, tol=1E-10):
+                       legacy=False, max_order=10, tol=1E-10, exact=False):
 
     if verb >= 1:
         print(f'Performing canonical orthogonalization of projected PWs. Please wait ...',
@@ -1220,13 +1279,16 @@ def orthogonalized_tpw(ortho, e_proj, canon_thr=1E-4, verb=0, *, S_tpw=None, kxv
             s, U = scipy.linalg.eigh(S_proj)
             X = U[:,s>=canon_thr] @ np.diag([1/np.sqrt(s0) for s0 in s[s>=canon_thr]])
         elif ortho == 'symm':
-            #s, U = scipy.linalg.eigh(S_proj)
-            #X = U @ np.diag([1/np.sqrt(s0) for s0 in s]) @ U.conj().T
-            #^^ Exact method to calculate X. The approximate method below uses much less
-            # memory but leads to worse orthogonality. The largest off-diagonal element of the
-            # overlap matrix from the orthogonalized vectors can reach 1E-7, while the exact
-            # method can give down to 1E-15.
-            X = get_symm_X(S_proj, max_order, tol)
+            if exact:
+                print('Using exact method for X')
+                s, U = scipy.linalg.eigh(S_proj)
+                X = U @ np.diag([1/np.sqrt(s0) for s0 in s]) @ U.conj().T
+                #^^ Exact method to calculate X. The approximate method below uses much less
+                # memory but leads to worse orthogonality. The largest off-diagonal element of the
+                # overlap matrix from the orthogonalized vectors can reach 1E-7, while the exact
+                # method can give down to 1E-15.
+            else:
+                X = get_symm_X(S_proj, max_order, tol)
 
         n_ortho = X.shape[1]
         d_ortho = X
@@ -1509,17 +1571,17 @@ def apply_3kron(A, B, C, v):
 
 
 #============================================================
-def apply_3kron_mat(A, B, C, M):
+def apply_3kron_mat(A, B, C, v):
 
     mA, nA = A.shape
     mB, nB = B.shape
     mC, nC = C.shape
-    _, c = M.shape
+    _, c = v.shape
 
-    # 1. Reshape M to (nA, nB, nC, c) and swap axis 2 and 3 -> (nA, nB, c, nC)
+    # 1. Reshape v to (nA, nB, nC, c) and swap axis 2 and 3 -> (nA, nB, c, nC)
     #    Batched matmul with C.T of shape (nC, mC) yields (nA, nB, c, mC).
     #    Swap back -> (nA, nB, mC, c).
-    tA = np.swapaxes(M.reshape(nA, nB, nC, c).swapaxes(2, 3) @ C.T, 2, 3)
+    tA = np.swapaxes(v.reshape(nA, nB, nC, c).swapaxes(2, 3) @ C.T, 2, 3)
 
     # 2. Contract mode 2: move axis 1 (nB) to end -> (nA, mC, c, nB),
     #    multiply by B.T (nB, mB) -> (nA, mC, c, mB), move axis -1 to 1 -> (nA, mB, mC, c).
@@ -1530,6 +1592,58 @@ def apply_3kron_mat(A, B, C, M):
     y = np.moveaxis(np.moveaxis(tB, 0, -1) @ A.T, -1, 0)
 
     return y.reshape(mA * mB * mC, c)
+#============================================================
+
+
+#============================================================
+def apply_3kroni_mat(A, B, C, v):
+    """
+    Solves (C1 kron C2 kron C3) X = v given v.
+
+    A, B, C:
+      A square array or a tuple returned by scipy.linalg.cho_factor.
+    v:
+      The right-hand-side vector(s). Multiple RHSs can be specified by making v
+      a multidimensional array.
+    """
+
+    if isinstance(A, np.ndarray) and isinstance(B, np.ndarray) and isinstance(C, np.ndarray):
+        L1, low1 = cho_factor(A, lower=True)
+        L2, low2 = cho_factor(B, lower=True)
+        L3, low3 = cho_factor(C, lower=True)
+    elif isinstance(A, tuple) and isinstance(B, tuple) and isinstance(C, tuple):
+        L1, low1 = A
+        L2, low2 = B
+        L3, low3 = C
+
+    
+    nA = L1.shape[0]
+    nB = L2.shape[0]
+    nC = L3.shape[0]
+    N = nA * nB * nC
+    if v.shape[0] != N:
+        raise ValueError(f"Expected leading dim {N}, got {v.shape[0]}")
+
+    batch_shape = v.shape[1:]
+    k = int(np.prod(batch_shape)) if batch_shape else 1
+    
+
+    # (nA, nB, nC, k) matching C-order Kronecker A (x) B (x) C
+    T = v.reshape(nA, nB, nC, k)
+
+    # Mode 1: solve A * Y = T along axis 0
+    T = cho_solve((L1, low1), T.reshape(nA, -1))
+
+    # Mode 2: solve B * Y = T along axis 1
+    T = T.reshape(nA, nB, nC, k).transpose(1, 0, 2, 3).reshape(nB, -1)
+    T = cho_solve((L2, low2), T)
+
+    # Mode 3: solve C * Y = T along axis 2
+    T = T.reshape(nB, nA, nC, k).transpose(2, 1, 0, 3).reshape(nC, -1)
+    T = cho_solve((L3, low3), T)
+
+    out = T.reshape(nC, nA, nB, k).transpose(1, 2, 0, 3)
+    return out.reshape(v.shape)
 #============================================================
 
 
@@ -2220,6 +2334,200 @@ def get_effective_tpw_dip(mol, cf, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, efi
 
 
 #============================================================
+def get_op_blocks(labels, mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf_mo=None, nu0=6,
+                  rtol=1e-13, atol=1e-13, rtol0=1e-10, atol0=1e-10):
+
+    use_mo = cf_mo is not None
+    
+    Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
+    norm = np.sqrt(Volume)
+    nao, nmo = cf_mo.shape
+    pw_k = assemble_ks(kxvec, kyvec, kzvec)
+
+    #==== Calculates <AO|O|tPW> for various operators O ====#
+    if INTS_ALGO == 'xa':
+        if 's' in labels0 or 't' in labels0 or 'p' in labels0:
+            Scross_ao = aopw_xa.ao_pw_ovlp(mol, pw_k) / norm
+        if 'v' in labels0:
+            Vcross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
+        if 'd' in labels0:
+            Dcross_ao = aopw_xa.ao_pw_dipole(mol, pw_k) / norm
+    elif INTS_ALGO == 'xn':
+        with aopw_xn.prepare(mol) as opt:
+            if 's' in labels0 or 't' in labels0 or 'p' in labels0:
+                Scross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
+            if 'v' in labels0:
+                Vcross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
+            if 'd' in labels0:
+                #vv aopw_xn.dipole returns (nk,3,nao) while we want (3,nao,nk).
+                Dcross_ao = aopw_xn.dipole(mol, pw_k, opt=opt).transpose(1,2,0) / norm
+
+    #==== Calculates <AO|T_i|tPW> for i=x,y,z ====#
+    if 't' in labels0:
+        Tcross_ao = np.array( [np.outer(np.ones(nao), pw_k[:,i]**2/2) * Scross_ao for i in range(3)] )
+    if 'p' in labels0:
+        Pcross_ao = np.array( [np.outer(np.ones(nao), pw_k[:,i]) * Scross_ao for i in range(3)] )
+
+                
+    Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
+    Sx_ = np.sum(Sx, axis=0)
+    Sy = ovlp_tpw_1d(kyvec, ylim[0], ylim[1], w)
+    Sy_ = np.sum(Sy, axis=0)
+    Sz = ovlp_tpw_1d(kzvec, zlim[0], zlim[1], w)
+    Sz_ = np.sum(Sz, axis=0)
+
+    
+    #------------------------------------------------------------------------
+    def _get_ovlp_blocks():
+        #==== Calculates <AO|AO> ====#
+        Smol_ao = mol.intor('int1e_ovlp_sph')
+
+        #==== Calculates <tPW_i|tPW_i> for i=x,y,z ====#
+        Stpw = (Sx_, Sy_, Sz_)
+
+        if use_mo:        
+            #==== Transforms to <MO|MO> and <MO|tPW> ====#
+            Smol = cf_mo.T @ Smol_ao @ cf_mo
+            Scross = cf_mo.T @ Scross_ao
+            return Smol, Scross, Stpw
+        else:
+            return Smol_ao, Scross_ao, Stpw
+    #------------------------------------------------------------------------
+    
+    #------------------------------------------------------------------------
+    def _get_kin_blocks():
+        #==== Calculates <AO|T|AO> ====#
+        Tmol_ao = - np.array( [mol.intor('int1e_ipipovlp', comp=9).reshape(3, 3, nao, nao)[i,i,:,:]
+                            for i in range(3)] ) / 2
+
+        #==== Calculates <tPW_i|T_i|tPW_i> for i=x,y,z ====#
+        Tx_tpw = tpw.kin_tpw_1d(kxvec, w, Sreg=Sx)
+        Ty_tpw = tpw.kin_tpw_1d(kyvec, w, Sreg=Sy)
+        Tz_tpw = tpw.kin_tpw_1d(kzvec, w, Sreg=Sz)
+        Ttpw = ((Tx_tpw, Sy_, Sz_),
+                (Sx_, Ty_tpw, Sz_),
+                (Sx_, Sy_, Tz_tpw))
+
+        if use_mo:
+            #==== Transforms to <MO|T|MO> and <MO|T|tPW> ====#
+            Tmol = np.zeros((3,nmo,nmo))
+            Tcross = np.zeros((3,nmo,Tcross_ao.shape[2]), dtype=complex)
+            for i in range(3):
+                Tmol[i,:,:] = cf_mo.T @ Tmol_ao[i,:,:] @ cf_mo
+                Tcross[i,:,:] = cf_mo.T @ Tcross_ao[i,:,:]
+            return Tmol, Tcross, Ttpw
+        else:
+            return Tmol_ao, Tcross_ao, Ttpw
+    #------------------------------------------------------------------------
+
+    #------------------------------------------------------------------------
+    def _get_vnuc_blocks():
+        #==== Calculates <AO|V|AO> ====#
+        Vmol_ao = mol.intor('int1e_nuc_sph')
+
+        #==== Calculates <tPW|V|tPW> ====#
+        nks = (len(kxvec), len(kyvec), len(kzvec))
+        qint = (kxvec[1]-kxvec[0],
+                kyvec[1]-kyvec[0],
+                kzvec[1]-kzvec[0])
+        nM = (2*nks[0], 2*nks[1], 2*nks[2])
+        Zn = mol.atom_charge(0)
+        ctr = mol.atom_coord(0)
+        Vcirc = pwcb.calc_vnuc_circulant_ts_bc(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
+                                            nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+        #Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
+        #                                    nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+
+        if use_mo:
+            #==== Transforms to <MO|V|MO> and <MO|V|tPW> ====# 
+            Vmol = cf_mo.T @ Vmol_ao @ cf_mo
+            Vcross = cf_mo.T @ Vcross_ao
+            return Vmol, Vcross, Vcirc
+        else:
+            return Vmol_ao, Vcross_ao, Vcirc
+    #------------------------------------------------------------------------
+
+    #------------------------------------------------------------------------
+    def _get_dip_blocks():
+        #==== Calculates <AO|D|AO> ====#
+        Dmol_ao = mol.intor('int1e_r_sph', comp=3)
+
+        #==== Calculates <tPW_i|D_i|tPW_i> for i=x,y,z ====#
+        Dx_tpw = dip_tpw_1d(kxvec, xlim[0], xlim[1], w, Sreg=Sx)
+        Dy_tpw = dip_tpw_1d(kyvec, ylim[0], ylim[1], w, Sreg=Sy)
+        Dz_tpw = dip_tpw_1d(kzvec, zlim[0], zlim[1], w, Sreg=Sz)
+        Dtpw = ((Dx_tpw, Sy_, Sz_),
+                (Sx_, Dy_tpw, Sz_),
+                (Sx_, Sy_, Dz_tpw))
+
+        if use_mo:
+            #==== Transforms to <MO|D|MO> and <MO|D|tPW> ====#
+            Dmol = np.zeros((3,nmo,nmo))
+            Dcross = np.zeros((3,nmo,Dcross_ao.shape[2]), dtype=complex)
+            for i in range(3):
+                Dmol[i,:,:] = cf_mo.T @ Dmol_ao[i,:,:] @ cf_mo
+                Dcross[i,:,:] = cf_mo.T @ Dcross_ao[i,:,:]
+            return Dmol, Dcross, Dtpw
+        else:
+            return Dmol_ao, Dcross_ao, Dtpw
+    #------------------------------------------------------------------------
+
+    #------------------------------------------------------------------------
+    def _get_momentum_blocks():
+        Pmol_ao = -1j * mol.intor('int1e_ipovlp')
+
+        #==== Calculates <tPW_i|P_i|tPW_i> for i=x,y,z ====#
+        Px_tpw = momentum_tpw_1d(kxvec, w, Sreg=Sx)
+        Py_tpw = momentum_tpw_1d(kyvec, w, Sreg=Sy)
+        Pz_tpw = momentum_tpw_1d(kzvec, w, Sreg=Sz)
+        Ptpw = ((Px_tpw, Sy_, Sz_),
+                (Sx_, Py_tpw, Sz_),
+                (Sx_, Sy_, Pz_tpw))
+
+        if use_mo:
+            #==== Transforms to <MO|D|MO> and <MO|D|tPW> ====#
+            Pmol = np.zeros((3,nmo,nmo), dtype=complex)
+            Pcross = np.zeros((3,nmo,Pcross_ao.shape[2]), dtype=complex)
+            for i in range(3):
+                Pmol[i,:,:] = cf_mo.T @ Pmol_ao[i,:,:] @ cf_mo
+                Pcross[i,:,:] = cf_mo.T @ Pcross_ao[i,:,:]
+            return Pmol, Pcross, Ptpw
+        else:
+            return Pmol_ao, Pcross_ao, Ptpw
+    #------------------------------------------------------------------------
+
+    outputs = {}
+    
+    if 's' in labels0:
+        time0 = time.time()
+        outputs['s'] = _get_ovlp_blocks()
+        print('Computation of S takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 't' in labels0:
+        time0 = time.time()
+        outputs['t'] = _get_kin_blocks()
+        print('Computation of T takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'v' in labels0:
+        time0 = time.time()
+        outputs['v'] = _get_vnuc_blocks()
+        print('Computation of V takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'd' in labels0:
+        time0 = time.time()
+        outputs['d'] = _get_dip_blocks()
+        print('Computation of D takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'p' in labels0:
+        time0 = time.time()
+        outputs['p'] = _get_momentum_blocks()
+        print('Computation of P takes %.3f s' % (time.time() - time0), flush=True)
+
+    return outputs
+#============================================================
+
+
+#============================================================
 def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, nu0=6,
            rtol=1e-13, atol=1e-13, rtol0=1e-10, atol0=1e-10):
     
@@ -2232,7 +2540,7 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
 
     #==== Calculates <AO|O|tPW> for various operators O ====#
     if INTS_ALGO == 'xa':
-        if 's' or 't' in labels0:
+        if 's' in labels0 or 't' in labels0 or 'p' in labels0:
             Scross_ao = aopw_xa.ao_pw_ovlp(mol, pw_k) / norm
         if 'v' in labels0:
             Vcross_ao = aopw_xa.ao_pw_pot(mol, pw_k) / norm
@@ -2240,7 +2548,7 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
             Dcross_ao = aopw_xa.ao_pw_dipole(mol, pw_k) / norm
     elif INTS_ALGO == 'xn':
         with aopw_xn.prepare(mol) as opt:
-            if 's' or 't' in labels0:
+            if 's' in labels0 or 't' in labels0 or 'p' in labels0:
                 Scross_ao = aopw_xn.ovlp(mol, pw_k, opt=opt).T / norm
             if 'v' in labels0:
                 Vcross_ao = aopw_xn.nuc(mol, pw_k, opt=opt).T / norm
@@ -2251,6 +2559,8 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
     #==== Calculates <AO|T_i|tPW> for i=x,y,z ====#
     if 't' in labels0:
         Tcross_ao = np.array( [np.outer(np.ones(nao), pw_k[:,i]**2/2) * Scross_ao for i in range(3)] )
+    if 'p' in labels0:
+        Pcross_ao = np.array( [np.outer(np.ones(nao), pw_k[:,i]) * Scross_ao for i in range(3)] )
 
                 
     Sx = ovlp_tpw_1d(kxvec, xlim[0], xlim[1], w)
@@ -2320,6 +2630,7 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
         Vcross = cf_mo.T @ Vcross_ao
 
         #==== Calculates <tPW|V|tPW> ====#
+        time0 = time.time()
         nks = (len(kxvec), len(kyvec), len(kzvec))
         qint = (kxvec[1]-kxvec[0],
                 kyvec[1]-kyvec[0],
@@ -2327,12 +2638,18 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
         nM = (2*nks[0], 2*nks[1], 2*nks[2])
         Zn = mol.atom_charge(0)
         ctr = mol.atom_coord(0)
-        Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
+        Vcirc = pwcb.calc_vnuc_circulant_ts_bc(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
                                             nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
-        #Vcirc = np.zeros(nM)
+        #Vcirc = pwcb.calc_vnuc_circulant_ts(Zn, ctr, nks, qint, nM, w, xlim, ylim, zlim, nfactor=Volume, 
+        #                                    nu0=nu0, rtol=rtol, atol=atol, rtol0=rtol0, atol0=atol0)
+        print('Computation of vnuc Cr %.3f s' % (time.time() - time0), flush=True)
 
         print('Computation of VVV', flush=True)
-        return transform_block_toeplitz(cf_b, Vmol, Vcross, Vcirc, nks)
+        time0 = time.time()
+        Vnuc = transform_block_toeplitz(cf_b, Vmol, Vcross, Vcirc, nks)
+        print('Transformation of vnuc %.3f s' % (time.time() - time0), flush=True)
+        
+        return Vnuc
     #------------------------------------------------------------------------
 
     #------------------------------------------------------------------------
@@ -2363,6 +2680,33 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
         return D
     #------------------------------------------------------------------------
 
+    #------------------------------------------------------------------------
+    def _get_transformed_momentum():
+        Pmol_ao = -1j * mol.intor('int1e_ipovlp')
+
+        #==== Transforms to <MO|D|MO> and <MO|D|tPW> ====#
+        Pmol = np.zeros((3,nmo,nmo), dtype=complex)
+        Pcross = np.zeros((3,nmo,Pcross_ao.shape[2]), dtype=complex)
+        for i in range(3):
+            Pmol[i,:,:] = cf_mo.T @ Pmol_ao[i,:,:] @ cf_mo
+            Pcross[i,:,:] = cf_mo.T @ Pcross_ao[i,:,:]
+
+        #==== Calculates <tPW_i|P_i|tPW_i> for i=x,y,z ====#
+        Px_tpw = momentum_tpw_1d(kxvec, w, Sreg=Sx)
+        Py_tpw = momentum_tpw_1d(kyvec, w, Sreg=Sy)
+        Pz_tpw = momentum_tpw_1d(kzvec, w, Sreg=Sz)
+        Ptpw = ((Px_tpw, Sy_, Sz_),
+                (Sx_, Py_tpw, Sz_),
+                (Sx_, Sy_, Pz_tpw))
+
+        #==== Calculates final D in cf_b rep. ====#
+        P = np.zeros((3,cf_b.shape[1],cf_b.shape[1]), dtype=complex)
+        for i in range(3):
+            P[i,:,:] = transform_block(cf_b, Pmol[i], Pcross[i], Ptpw[i])
+
+        return P
+    #------------------------------------------------------------------------
+
     outputs = {}
     
     if 's' in labels0:
@@ -2384,6 +2728,11 @@ def get_transformed_op(labels, mol, cf_mo, cf_b, kxvec, kyvec, kzvec, xlim, ylim
         time0 = time.time()
         outputs['d'] = _get_transformed_dip()
         print('Computation of D takes %.3f s' % (time.time() - time0), flush=True)
+
+    if 'p' in labels0:
+        time0 = time.time()
+        outputs['p'] = _get_transformed_momentum()
+        print('Computation of P takes %.3f s' % (time.time() - time0), flush=True)
 
     return outputs
 #============================================================

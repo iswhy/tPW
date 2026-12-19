@@ -5,6 +5,8 @@ from scipy.integrate import quad, tanhsinh
 import scipy.fft as sp_fft
 import tPW.approx.approx as approx
 import tPW.exact.exact as exact
+import tPW.exact.exact_test as exact_test
+import tPW.exact.exact_test2 as exact_test2
 
 
 #===============================================================
@@ -564,8 +566,8 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
                         larget_part = vnuc_elm_q0(c, xlim, ylim, zlim, w, nu=nu0, atol=atol0,
                                                   rtol=rtol0)
                     Cr[i,j,k] = prefactor * (larget_part + smallt_part)
-                    #print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
-                    #      f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
+                    print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
+                          f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
                         
                     
 
@@ -578,7 +580,7 @@ def calc_vnuc_circulant_ts(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0
 
 #===============================================================
 def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=1.0, nu0=6, rtol=1e-13,
-                           atol=1e-13, rtol0=1e-10, atol0=1e-10, larget=True, lblock=500, verb=0):
+                           atol=1e-13, rtol0=1e-10, atol0=1e-10, larget=True, lblock=1000, verb=0):
 
     '''
     larget:
@@ -653,21 +655,38 @@ def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=
     larget_part = np.hstack( (larget_part_q0, np.ravel(larget_part)) )
 
     ##------------------------
-    #def _calc_F(t, c, xlim, ylim, zlim, w, qx, qy, qz, smallt, nfactor):        
-    #    return exact.calc_F(t, c, xlim, ylim, zlim, w, np.array([qx,qy,qz]), smallt, nfactor)
+    #def _calc_F(t, qx, qy, qz, cx, cy, cz, xL, xR, yL, yR, zL, zR, w, smallt, nfactor):        
+    #    return exact_test.calc_F(t, (cx, cy, cz), (xL, xR), (yL, yR), (zL, zR), w, np.array([qx,qy,qz]),
+    #                             smallt, nfactor)
+    def _calc_F(t, qx_, qy_, qz_):        
+        return exact_test2.calc_F(t, c, xlim, ylim, zlim, w, qx_, qy_, qz_, smallt=True, nfactor=1.0)
+    #_calc_F_tsmall = partial(_calc_F,
+    #                         c_=c, xlim_=xlim, ylim_=ylim, zlim_=zlim, w=w,
+    #                         smallt=True, nfactor=1)
     ##------------------------
     
 
     smallt_part = [complex(0.0, 0.0)]
     nblocks = round(np.ceil((n_allq-1) / lblock))    # -1 in the numerator to exclude q=(0,0,0)
+    print('nblocks = ', nblocks)
+    print('lblock = ', lblock)
+    print('n_allq = ', n_allq)
     istart = 1
     iend = min(1 + lblock, n_allq)
+    
     for i in range(nblocks):
         qx_s = qvecs[istart:iend, 0]
         qy_s = qvecs[istart:iend, 1]
         qz_s = qvecs[istart:iend, 2]
-        smallt_results = tanhsinh(exact_test.calc_F, 0.0, np.inf,
-                                  args=(c, xlim, ylim, zlim, w, qx_s, qy_s, qz_s, True, 1.0)
+        #print(i, len(qx_s))
+        #print('qx_s = ', qx_s)
+        #print('qy_s = ', qy_s)
+        #print('qz_s = ', qz_s)
+        #smallt_results = tanhsinh(exact_test.calc_F, 0.0, np.inf,
+        #                          args=(c, xlim, ylim, zlim, w, qx_s, qy_s, qz_s, True, 1.0),
+        #                          rtol=rtol, atol=atol)
+        smallt_results = tanhsinh(_calc_F, 0.0, np.inf,
+                                  args=(qx_s, qy_s, qz_s),
                                   rtol=rtol, atol=atol)
         smallt_part += [intgl for intgl in smallt_results.integral]
 
@@ -681,10 +700,12 @@ def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=
     smallt_part = np.array(smallt_part)
 
     assert len(larget_part) == n_allq and len(smallt_part) == n_allq
-    Cr_nopads = prefactor * (larget_part + smallt_part).reshape((len(qx), len(qy), len(qz)))
-    
-
     prefactor = - Zn * 2 / np.sqrt(np.pi) / nfactor
+    Cr_nopads = prefactor * (larget_part + smallt_part).reshape((len(qx), len(qy), len(qz)))
+    LT = larget_part.reshape((len(qx), len(qy), len(qz)))
+    ST = smallt_part.reshape((len(qx), len(qy), len(qz)))
+
+    Cr = np.zeros(nM, dtype=complex)
     for i in range(nM[0]):
         iq = _get_cc_id(i, nk[0], nM[0])
         
@@ -697,8 +718,8 @@ def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=
                 if all([idq is not None for idq in (iq,jq,kq)]):
                     Cr[i,j,k] = Cr_nopads[iq,jq,kq]
                     
-                    #print(f'ref ijk: {i}  {j}  {k} | {q[0]:.4f}  {q[1]:.4f}  {q[2]:.4f} |' +
-                    #      f' {prefactor*larget_part:.6e}  {prefactor*smallt_part:.6e}', flush=True)
+                    #print(f'ijk: {i}  {j}  {k} | {qx[iq]:.4f}  {qy[jq]:.4f}  {qz[kq]:.4f} |' +
+                    #      f' {prefactor*LT[iq,jq,kq]:.6e}  {prefactor*ST[iq,jq,kq]:.6e}', flush=True)
 
     
 

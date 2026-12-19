@@ -79,6 +79,7 @@ def calc_GL(t, c, xL, w, q):
     if np.any(masktn0):
         tn = t_full[masktn0]
         qn = q_full[masktn0]
+        #print('jjj', tn.shape, c.shape, xL.shape)
         aL = tn*(c-xL) + (1/w + 1j*qn) / (2*tn)
         GL[masktn0] = np.sqrt(np.pi) / 2 / tn * np.exp(1j*qn*xL - tn**2*(xL-c)**2) * erfcx(aL)
 
@@ -157,6 +158,7 @@ def calc_F(t, c, xlim, ylim, zlim, w, qx, qy, qz, smallt=False, nfactor=1.0):
 #    else:
 #        tt = np.ravel(t)
 
+    print('t shape = ', t.shape)
 
     t_arr = np.asarray(t, dtype=np.float64)
     qn2 = qx**2 + qy**2 + qz**2
@@ -169,12 +171,14 @@ def calc_F(t, c, xlim, ylim, zlim, w, qx, qy, qz, smallt=False, nfactor=1.0):
     t_b = t_arr.reshape((1,) * qn2_arr.ndim + t_arr.shape)
     qn2_b = qn2_arr.reshape(qn2_arr.shape + (1,) * t_arr.ndim)
     qc_b = qc_arr.reshape(qc_arr.shape + (1,) * t_arr.ndim)
-        
+
+    print('shapes = ', qn2_b.shape, t_b.shape)
     out_shape = np.broadcast_shapes(qn2_b.shape, t_b.shape)
 
         
     wallL = (xlim[0], ylim[0], zlim[0])
     wallR = (xlim[1], ylim[1], zlim[1])
+    print('outshape = ', out_shape)
     F = np.zeros(out_shape, dtype=np.complex128)
     qvecs = (qx, qy, qz)
     for i in range(3):
