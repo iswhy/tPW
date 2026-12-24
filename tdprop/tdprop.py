@@ -1,6 +1,7 @@
 import time
 import numpy as np
 import scipy
+from scipy.linalg import cho_factor, cho_solve
 import tPW.tpw as tpw
 import tPW.pwcb.pwcb as pwcb
 from tPW.constants import LSPEED, NM2BOHR, FS2AU, PERMITVY, VPM2AU
@@ -26,6 +27,7 @@ def step_lanczos(H, vin, dt, tol=1E-6, m=10):
     error = -1.0
     order = 0
     for k in range(0,m+1):
+        #vv consider storing H@v[k,:] since it's needed in multiple places.
         alpha[k] = np.vdot(v[k,:], H@v[k,:]).real
 
         #==== Recurrence ====#
@@ -46,8 +48,8 @@ def step_lanczos(H, vin, dt, tol=1E-6, m=10):
         #==== Error estimate ====#
         if k >= 1:
             error = np.linalg.norm(cf - cf_prev)
+            order = k
             if error < tol:
-                order = k
                 break
 
         cf_prev = np.hstack((np.ravel(cf), 0.0))
@@ -93,21 +95,22 @@ def step_lanczos_S(Smol, Scross, Stpw, Tmol, Tcross, Ttpw:tuple, Vmol, Vcross, V
       using which a speed-up can be observed.
     '''
 
-    nks = (Tcross[0].shape[1], Tcross[1].shape[1], Tcross[2].shape[1])
+    nks = (Ttpw[0][0].shape[0], Ttpw[0][1].shape[0], Ttpw[0][2].shape[0])
+    #^^ Refer to the description of Ttpw above.
     vin = np.ravel(vin)
-    nmo = Tmol.shape[0]
+    nmo = Smol.shape[0]
     
     #-------------------------------------------------------
     def _apply_H(vi):
         vo = np.zeros_like(vi)
         for i in range(3):
-            vo += mvmul_block(vi, Tmol[i], Tcross[i], Ttpw[i])
-        vo += mvmul_block_toeplitz(vi, Vmol, Vcross, Vcirc, nks)
+            vo += tpw.mvmul_block(vi, Tmol[i], Tcross[i], Ttpw[i])
+        vo += tpw.mvmul_block_toeplitz(vi, Vmol, Vcross, Vcirc, nks)
         if ipol is not None:
-            vo += mvmul_block(vi, Imol[ipol], Icross[ipol], Itpw[ipol]) * field_factor[ipol]
+            vo += tpw.mvmul_block(vi, Imol[ipol], Icross[ipol], Itpw[ipol]) * field_factor[ipol]
         else:
             for i in range(3):
-                vo += mvmul_block(vi, Imol[i], Icross[i], Itpw[i]) * field_factor[i]
+                vo += tpw.mvmul_block(vi, Imol[i], Icross[i], Itpw[i]) * field_factor[i]
         return vo
     #-------------------------------------------------------
 
@@ -135,7 +138,8 @@ def step_lanczos_S(Smol, Scross, Stpw, Tmol, Tcross, Ttpw:tuple, Vmol, Vcross, V
         La, lowa = Sa
 
 
-        
+
+    
     #-------------------------------------------------------
     def _solve_z(h):
         z = np.zeros(len(vin), dtype=complex)
@@ -178,8 +182,9 @@ def step_lanczos_S(Smol, Scross, Stpw, Tmol, Tcross, Ttpw:tuple, Vmol, Vcross, V
         #==== Error estimate ====#
         if k >= 1:
             error = np.linalg.norm(cf - cf_prev)
+            #print(f'   Krylov : {k}  {error:.6e}')
+            order = k
             if error < tol:
-                order = k
                 break
     
         cf_prev = np.hstack((np.ravel(cf), 0.0))
@@ -195,6 +200,15 @@ def calc_td_error(H, v_prev, v_curr, v_next, dt):
     Hv = H @ v_curr
     verr = Hv - 1j*(v_next-v_prev)/(2*dt)
     rel_err = np.linalg.norm(verr) / np.linalg.norm(Hv)
+    return rel_err
+#=============================================================
+
+
+#=============================================================
+def calc_td_error_northo(Hv, Smol, Scross, Stpw, v_prev, v_next, dt):
+    verr = Hv - 1j*tpw.mvmul_block(v_next-v_prev, Smol, Scross, Stpw)/(2*dt)
+    rel_err = np.linalg.norm(verr) / np.linalg.norm(Hv)
+    #^^ Note that the norms above do not use the S-norm formula, need to think about it.
     return rel_err
 #=============================================================
 
@@ -271,9 +285,10 @@ def evolve(mol, cf_in, cf_mo, cf_b, T, V, D, P, laser:field_sin2, dt, tfinal, ti
 
 #=============================================================
 def evolve_northo(mol, cf_in, cf_mo, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, laser:field_sin2, dt, tfinal,
-                  tinit=0.0, gg='l', ipol=2):
+                  tinit=0.0, gg='l', ipol=2, obs_freq=10, tolkv=1E-6, mkv=10):
 
     nao, nmo = cf_mo.shape        # nao and cf_mo are not needed, only nmo is needed. Get it from somewhere else.
+    nks = (len(kxvec), len(kyvec), len(kzvec))
 
     assert ipol == 2, 'At the moment, ipol can only be equal to 2.'
 
@@ -288,18 +303,44 @@ def evolve_northo(mol, cf_in, cf_mo, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, l
     elif gg == 'v':
         Imol, Icross, Itpw = operators['p'] 
 
+
+        
+    P_MO = np.array([ np.diag(Pmol[i]).real for i in range(3) ])
+    P_tPW = np.array([ np.kron(np.kron(np.diag(Ptup[0]), np.diag(Ptup[1])), np.diag(Ptup[2])).real
+                       for Ptup in Ptpw ])
+    if np.prod(nks) <= 3000:
+        Pfull = np.zeros((nmo+np.prod(nks),nmo+np.prod(nks)), dtype=complex)
+        p_egval = np.zeros((3,nmo+np.prod(nks)))
+        for i in range(3):
+            Ptpw_full = np.kron(np.kron(Ptpw[i][0], Ptpw[i][1]), Ptpw[i][2])
+            Pfull[:nmo,:] = np.hstack((Pmol[i], Pcross[i]))
+            Pfull[nmo:,:] = np.hstack((Pcross[i].conj().T, Ptpw_full))
+            p_egval[i] = np.linalg.eigvals(Pfull).real
+
+            
+    for i in range(3):
+        print(f'  {i+1}  Max min <P> mol = {np.max(P_MO[i]):.6e}  {np.min(P_MO[i]):.6e}')
+        print(f'    Max min <P> tpw = {np.max(P_tPW[i]):.6e}  {np.min(P_tPW[i]):.6e}')
+        if np.prod(nks) <= 3000:
+            print(f'    Max min P_full eigval = {np.max(p_egval[i]):.6e}  {np.min(p_egval[i]):.6e}')
+
+        
+    cho_Stpw = tuple( [cho_factor(mat, lower=True) for mat in Stpw] )
+    W = tpw.apply_3kroni_mat(cho_Stpw[0], cho_Stpw[1], cho_Stpw[2], Scross.conj().T)
+    Sa = Smol - Scross @ W
+    cho_Sa = cho_factor(Sa, lower=True)
         
     #-------------------------------------------------------
     def _apply_H(vi, ff):
         vo = np.zeros_like(vi)
         for i in range(3):
-            vo += mvmul_block(vi, Tmol[i], Tcross[i], Ttpw[i])
-        vo += mvmul_block_toeplitz(vi, Vmol, Vcross, Vcirc, nks)
+            vo += tpw.mvmul_block(vi, Tmol[i], Tcross[i], Ttpw[i])
+        vo += tpw.mvmul_block_toeplitz(vi, Vmol, Vcross, Vcirc, nks)
         if ipol is not None:
-            vo += mvmul_block(vi, Imol[ipol], Icross[ipol], Itpw[ipol]) * ff[ipol]
+            vo += tpw.mvmul_block(vi, Imol[ipol], Icross[ipol], Itpw[ipol]) * ff[ipol]
         else:
             for i in range(3):
-                vo += mvmul_block(vi, Imol[i], Icross[i], Itpw[i]) * ff[i]
+                vo += tpw.mvmul_block(vi, Imol[i], Icross[i], Itpw[i]) * ff[i]
         return vo
     #-------------------------------------------------------
 
@@ -317,28 +358,47 @@ def evolve_northo(mol, cf_in, cf_mo, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, l
             ff2 = (0.0, 0.0, laser.get_vecp_sin2(t+dtau/2) / LSPEED)
         #print('WARNING: the field has been set to zero.')
         
-        wfn_next, lz_err, lz_order = step_lanczos_S(Smol, Scross, cho_Stpw, Tmol, Tcross, Ttpw, Vmol, 
-                                                    Vcross, Vcirc, Imol, Icross, Itpw, ff2, wfn_curr,
-                                                    dtau, W=W, Sa=cho_Sa, ipol=ipol)
-        
-        if i >= 1:
+        wfn_next, lz_err, lz_order = \
+            step_lanczos_S(Smol, Scross, cho_Stpw, Tmol, Tcross, Ttpw, Vmol, Vcross, Vcirc, 
+                           Imol, Icross, Itpw, ff2, wfn_curr, dtau, W=W, Sa=cho_Sa, ipol=ipol,
+                           tol=tolkv, m=mkv)
+
+        print('\n' +
+              f'{i}  t = {t/FS2AU:.5f} fs', flush=True)
+        print(f'   Lanczos order = {lz_order}  |  Lanczos error = {lz_err:.8e}', flush=True)
+
+        if i % obs_freq == 0:
+            efield = np.array([0.0, 0.0, laser.get_efield_sin2(t)])
+            vecpot = np.array([0.0, 0.0, laser.get_vecp_sin2(t)])
             if gg == 'l':
-                ff = (0.0, 0.0, laser.get_efield_sin2(t))
+                ff = efield
             elif gg == 'v':
-                ff = (0.0, 0.0, laser.get_vecp_sin2(t) / LSPEED)
-            energy = np.vdot(wfn_curr, _apply_H(wfn_curr, ff)).real
-            dipole = np.array([np.vdot(wfn_curr, D_@wfn_curr).real for D_ in D])
-            #velocity = np.array([0, 0, vecpot/LSPEED]) - np.array([np.vdot(wfn_curr, P_@wfn_curr).real for P_ in P])
-            velocity = np.array([np.vdot(wfn_curr, P_@wfn_curr).real for P_ in P])
-            prob_mo = np.linalg.norm(wfn_curr[:nmo])**2
-            prob_epw = np.linalg.norm(wfn_curr[nmo:])**2
-            error = calc_td_error(H, wfn_prev, wfn_curr, wfn_next, dtau)   modify
-            print('\n' +
-                  f'{i}  t = {t/FS2AU:.5f} fs  |  Prop. error = {error:.8e}', flush=True)
-            print(f'   Lanczos order = {lz_order}  |  Lanczos error = {lz_err:.8e}')
-            print(f'   energy = {energy:.6f}  |  dipole = {dipole[0]:.6f} {dipole[1]:.6f} {dipole[2]:.6f}', end='')
-            print(f'  |  velocity = {velocity[0]:.6f} {velocity[1]:.6f} {velocity[2]:.6f}')
-            print(f'   MO probability = {prob_mo:.8e}  |  ePW probability = {prob_epw:.8e}')
+                ff = vecpot / LSPEED
+
+            norm_t = np.sqrt( np.vdot(wfn_curr, tpw.mvmul_block(wfn_curr, Smol, Scross, Stpw)) )
+            H_wfn = _apply_H(wfn_curr, ff)
+            energy = np.vdot(wfn_curr, H_wfn).real
+            print(f'   Norm = {norm_t:.10f}  |  Energy = {energy:.6f}', flush=True)
+            
+            dipole = np.array([np.vdot(wfn_curr,
+                                       tpw.mvmul_block(wfn_curr, Dmol[i], Dcross[i], Dtpw[i])).real
+                               for i in range(3)])
+            #velocity = vecpot/LSPEED - np.array([np.vdot(wfn_curr,
+            #                                             tpw.mvmul_block(wfn_curr, Pmol[i], Pcross[i], Ptpw[i])).real
+            #                                     for i in range(3)])
+            print(f'   Dipole = {dipole[0]:.6f} {dipole[1]:.6f} {dipole[2]:.6f}', end='', flush=True)
+            velocity = np.array([np.vdot(wfn_curr,
+                                         tpw.mvmul_block(wfn_curr, Pmol[i], Pcross[i], Ptpw[i])).real
+                                 for i in range(3)])
+            print(f'  |  velocity = {velocity[0]:.6f} {velocity[1]:.6f} {velocity[2]:.6f}', flush=True)
+
+            prob_mo = np.vdot(wfn_curr[:nmo], Smol@wfn_curr[:nmo])
+            prob_epw = np.vdot(wfn_curr[nmo:], tpw.apply_3kron(Stpw[0], Stpw[1], Stpw[2], wfn_curr[nmo:]))
+            print(f'   MO probability = {prob_mo:.8e}  |  ePW probability = {prob_epw:.8e}', flush=True)
+
+            if i >= 1:
+                error = calc_td_error_northo(H_wfn, Smol, Scross, Stpw, wfn_prev, wfn_next, dtau)
+                print(f'   Prop. error = {error:.8e}', flush=True)
             
         wfn_prev = wfn_curr.copy()
         wfn_curr = wfn_next.copy()

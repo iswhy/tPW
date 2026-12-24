@@ -735,10 +735,8 @@ def calc_vnuc_circulant_ts_bc(Zn, c, nk, qint, nM, w, xlim, ylim, zlim, nfactor=
 def matvec_3d_toeplitz(Cr, x, N_dims):
 
     """
-    Computes T @ x for a 3-level block-Toeplitz matrix using 3D FFT.
-
-    FCr:
-      Fcr = np.fft.fftn(Cr)
+    Computes T @ x where T is a 3-level block-Toeplitz matrix represented by its
+    circulant matrix Cr using 3D FFT.
     """
     
     N1, N2, N3 = N_dims
@@ -747,16 +745,16 @@ def matvec_3d_toeplitz(Cr, x, N_dims):
     
     FCr = np.fft.fftn(Cr)
     if x.ndim == 1:
-        xT = np.atleast_2d(x)
+        XT0 = np.atleast_2d(x)
         ncols = 1
     else:
-        xT = x.T
-        ncols = xT.shape[0]
+        XT0 = x.T
+        ncols = XT0.shape[0]
     XT_pad = np.zeros((M1, M2, M3), dtype=np.complex128)
-    y = np.zeros(xT.shape, dtype=complex)
+    y = np.zeros(XT0.shape, dtype=complex)
     
     for i in range(ncols):
-        XT = np.asarray(xT[i,:], dtype=np.complex128).reshape((N1, N2, N3))
+        XT = np.asarray(XT0[i,:], dtype=np.complex128).reshape((N1, N2, N3))
         XT_pad[:N1, :N2, :N3] = XT
   
         #Y_pad = np.fft.ifftn(np.fft.fftn(c) * np.fft.fftn(X_pad))
@@ -764,7 +762,10 @@ def matvec_3d_toeplitz(Cr, x, N_dims):
 
         y[i,:] = Y_pad[:N1, :N2, :N3].reshape(-1)
 
-    return y.T
+    if x.ndim == 1:
+        return np.ravel(y)
+    else:
+        return y.T
 #=====================================================================
 
 

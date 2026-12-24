@@ -140,7 +140,8 @@ def mvmul_block_toeplitz(vin, amol, across, acirc, ndims):
     vout1 += across @ vin[nmo:]
 
     vout2 = across.conj().T @ vin[:nmo]
-    vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:,:], ndims)
+    #print(acirc.shape, vin[nmo:].shape, ndims)
+    vout2 += pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
 
     #fordebug time0 = time.time()
     #fordebug test1 = pwcb.matvec_3d_toeplitz(acirc, vin[nmo:], ndims)
@@ -356,6 +357,103 @@ def MO_transform(A_ao, cf):
 
 
 #============================================================
+def get_ovlp_cross_1d(c, alp, l, kvec, xl, xr, w):
+
+    alp = alp[:,None]
+    kvec = np.ravel(kvec)
+    nprims = alp.shape[0]
+    
+    bt_L = 1j*kvec + 1/2/w
+    z_L = -np.sqrt(alp)*(xl-c) + bt_L/2/np.sqrt(alp)    # z_L.shape = (nprims, len(kvec))
+    E_L = np.exp(-alp*(xl-c)**2 + bt_L*xl)
+
+    s_L = np.empty((nprims,len(kvec)), dtype=complex)
+    s_L2 = 0.5 * np.sqrt(np.pi/alp) * E_L * erfcx(z_L)
+    s_L1 = bt_L/2/alp * s_L1 - 1/2/alp * E_L
+    
+
+
+    bt_R = 1j*kvec - 1/2/w
+    z_R = np.sqrt(alp)*(xr-c) - bt_R/2/np.sqrt(alp)    # z_R.shape = (nprims, len(kvec))
+    E_R = np.exp(-alp*(xr-c)**2 + bt_R*xr)
+
+    s_R = np.empty((nprims,len(kvec)), dtype=complex)
+    s_R2 = 0.5 * np.sqrt(np.pi/alp) * E_R * erfcx(z_R)
+    s_R1 = bt_R/2/alp * s_R1 + 1/2/alp * E_R
+    
+
+    
+    
+    for i in range(2,l+1):
+        s_L[:] = bt_L/2/alp * s_L1 + (i-1)/2/alp * s_L2 - ((xl-c)**(i-1)*E_L)/2/alp
+        S_L2[:] = s_L1.copy()
+        S_L1[:] = s_L.copy()
+
+        s_R[:] = bt_R/2/alp * s_R1 + (i-1)/2/alp * s_R2 + ((xr-c)**(i-1)*E_R)/2/alp
+        S_R2[:] = s_R1.copy()
+        S_R1[:] = s_R.copy()
+
+        
+
+        s[i,:,:] = s_L * np.exp(-xl/2/w) + s_0 + s_R * np.exp(xr/2/w)
+    return
+#============================================================
+
+
+#============================================================
+def get_ovlp_cross0(mol, kvec, xl, xr, w):
+
+    mol = gto.M(atom="Ne 0 0 0", basis="ano-rcc", verbose=0)
+    ao_meta = mol.ao_labels(fmt=None)
+    sh_slices = mol.aoslice_nr_by_shell()  # [cgto0, cgto1, ao0, ao1]
+    
+    ao_records = []
+    for sh in range(mol.nbas):
+        atom_id = mol.bas_atom(sh)
+        center = mol.atom_coord(atom_id)
+        l = mol.bas_angular(sh)
+        exps = mol.bas_exp(sh)
+        ctr_coeff = mol.bas_ctr_coeff(sh)     # shape (n_prim, n_ctr)
+        n_ctr = mol.bas_nctr(sh)
+    
+        _, _, ao0, ao1 = sh_slices[sh]
+        n_ao_shell = ao1 - ao0
+        n_comp = round(n_ao_shell / n_ctr)            # 2*l+1 (spherical) or (l+1)*(l+2)//2 (Cartesian)
+
+        nprims = len(exps)   # or alternatively, nprims = ctr_coeff.shape[0]
+
+        
+        ss_x = get_ovlp_cross_1d(center, l, exps, kxvec, xlim[0], xlim[1], w)
+        ss_y = get_ovlp_cross_1d(center, l, exps, kyvec, )
+        ss_z = get_ovlp_cross_1d(center, l, exps, kzvec, )
+
+        
+        for c in range(n_ctr):
+            col_coeff = ctr_coeff[:, c]         # exact contraction vector for this AO family
+            for comp in range(n_comp):
+                ao_idx = ao0 + c * n_comp + comp
+                _, symbol, label = ao_meta[ao_idx]
+                ao_records.append({
+                    "ao_idx": ao_idx,
+                    "shell": sh,
+                    "ctr_col": c,
+                    "comp": comp,
+                    "atom_id": atom_id,
+                    "symbol": symbol,
+                    "label": label,
+                    "center": center,
+                    "l": l,
+                    "exps": exps,
+                    "coeff": col_coeff,
+                })
+    
+    assert len(ao_records) == mol.nao
+
+    return
+#============================================================
+
+
+#============================================================
 def get_ovlp_cross(mol, pw_k, xlim, ylim, zlim, w):
     '''
     Compute the AO-PW overlap ``<G_a|P_k>`` matrix
@@ -380,6 +478,8 @@ def get_ovlp_cross(mol, pw_k, xlim, ylim, zlim, w):
     elif INTS_ALGO == 'xn':
         with aopw_xn.prepare(mol) as opt:
             return aopw_xn.ovlp(mol, pw_k, opt=opt).T / np.sqrt(Volume)
+    elif INTS_ALGO == 'tpw':
+        return get_ovlp_cross0()
 #============================================================
 
 
@@ -2338,6 +2438,7 @@ def get_op_blocks(labels, mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf_mo=N
                   rtol=1e-13, atol=1e-13, rtol0=1e-10, atol0=1e-10):
 
     use_mo = cf_mo is not None
+    labels0 = labels.lower()
     
     Volume = (xlim[1]-xlim[0]+2*w) * (ylim[1]-ylim[0]+2*w) * (zlim[1]-zlim[0]+2*w)
     norm = np.sqrt(Volume)
@@ -2401,9 +2502,9 @@ def get_op_blocks(labels, mol, kxvec, kyvec, kzvec, xlim, ylim, zlim, w, cf_mo=N
                             for i in range(3)] ) / 2
 
         #==== Calculates <tPW_i|T_i|tPW_i> for i=x,y,z ====#
-        Tx_tpw = tpw.kin_tpw_1d(kxvec, w, Sreg=Sx)
-        Ty_tpw = tpw.kin_tpw_1d(kyvec, w, Sreg=Sy)
-        Tz_tpw = tpw.kin_tpw_1d(kzvec, w, Sreg=Sz)
+        Tx_tpw = kin_tpw_1d(kxvec, w, Sreg=Sx)
+        Ty_tpw = kin_tpw_1d(kyvec, w, Sreg=Sy)
+        Tz_tpw = kin_tpw_1d(kzvec, w, Sreg=Sz)
         Ttpw = ((Tx_tpw, Sy_, Sz_),
                 (Sx_, Ty_tpw, Sz_),
                 (Sx_, Sy_, Tz_tpw))
