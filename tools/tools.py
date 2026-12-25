@@ -1,5 +1,7 @@
 import numpy as np
 from scipy.linalg import eigh
+from typing import Literal, Dict
+from scipy import constants as const
 
 
 
@@ -277,4 +279,117 @@ def apply_Sproj(vin, Sx, Sy, Sz, S_cross):
         return vout
 
     return vout
+#==========================================================
+
+
+
+#==========================================================
+IntensityUnit = Literal["TW/cm^2", "au_field", "V/m"]
+WavelengthUnit = Literal["nm", "bohr", "angstrom", "eV", "fs"]
+IpUnit = Literal["eV", "hartree"]
+
+# Atomic unit of electric field: E_h / (e * a_0) in V/m
+HARTREE_J = const.physical_constants["Hartree energy"][0]
+BOHR_M = const.physical_constants["Bohr radius"][0]
+E_AU_V_PER_M = HARTREE_J / (const.e * BOHR_M)
+
+def sf_cutoffs(
+    ionization_potential: float,
+    intensity_or_field: float,
+    wavelength_or_param: float,
+    *,
+    ip_unit: IpUnit = "eV",
+    intensity_unit: IntensityUnit = "TW/cm^2",
+    wavelength_unit: WavelengthUnit = "nm",
+) -> Dict[str, float]:
+    """
+    Calculate ponderomotive energy (U_p), HHG cutoff, direct electron cutoff,
+    and rescattered electron cutoff in strong-field laser-matter interactions.
+
+    Parameters
+    ----------
+    ionization_potential : float
+        Ionization potential I_p.
+    intensity_or_field : float
+        Laser intensity (in TW/cm^2) or peak electric field amplitude (in a.u. or V/m).
+    wavelength_or_param : float
+        Wavelength (nm, bohr, angstrom), photon energy (eV), or optical period (fs).
+    ip_unit : {"eV", "hartree"}, default="eV"
+        Unit of ionization_potential.
+    intensity_unit : {"TW/cm^2", "au_field", "V/m"}, default="TW/cm^2"
+        Unit of intensity_or_field. Electric field values are converted to vacuum
+        intensity via I = 0.5 * eps_0 * c * E_0^2.
+    wavelength_unit : {"nm", "bohr", "angstrom", "eV", "fs"}, default="nm"
+        Unit/representation of wavelength_or_param.
+
+    Returns
+    -------
+    dict[str, float]
+        Energies in both eV and atomic units (Hartree), plus derived I (W/m^2)
+        and lambda (m).
+    """
+
+
+    # 1. Ionization potential -> Joules and eV
+    if ip_unit == "eV":
+        ip_ev = ionization_potential
+        ip_j = ip_ev * const.e
+    elif ip_unit == "hartree":
+        ip_j = ionization_potential * HARTREE_J
+        ip_ev = ip_j / const.e
+    else:
+        raise ValueError(f"Unsupported ip_unit: {ip_unit!r}")
+
+    # 2. Intensity -> W/m^2 (linearly polarized plane wave in vacuum)
+    if intensity_unit == "TW/cm^2":
+        intensity_w_m2 = intensity_or_field * 1e16  # 1 TW/cm^2 = 1e12 W / 1e-4 m^2
+    elif intensity_unit == "V/m":
+        e0 = intensity_or_field
+        intensity_w_m2 = 0.5 * const.epsilon_0 * const.c * e0**2
+    elif intensity_unit == "au_field":
+        e0 = intensity_or_field * E_AU_V_PER_M
+        intensity_w_m2 = 0.5 * const.epsilon_0 * const.c * e0**2
+    else:
+        raise ValueError(f"Unsupported intensity_unit: {intensity_unit!r}")
+
+    # 3. Wavelength -> meters
+    if wavelength_unit == "nm":
+        wavelength_m = wavelength_or_param * 1e-9
+    elif wavelength_unit == "bohr":
+        wavelength_m = wavelength_or_param * BOHR_M
+    elif wavelength_unit == "angstrom":
+        wavelength_m = wavelength_or_param * 1e-10
+    elif wavelength_unit == "eV":
+        photon_energy_j = wavelength_or_param * const.e
+        wavelength_m = (const.h * const.c) / photon_energy_j
+    elif wavelength_unit == "fs":
+        period_s = wavelength_or_param * 1e-15
+        wavelength_m = const.c * period_s
+    else:
+        raise ValueError(f"Unsupported wavelength_unit: {wavelength_unit!r}")
+
+    # Angular frequency (rad/s)
+    omega = 2.0 * const.pi * const.c / wavelength_m
+
+    # Ponderomotive energy: U_p = e^2 * E_0^2 / (4 * m_e * omega^2)
+    # Using I = 0.5 * eps_0 * c * E_0^2  =>  E_0^2 = 2 * I / (eps_0 * c)
+    e0_sq = 2.0 * intensity_w_m2 / (const.epsilon_0 * const.c)
+    up_j = (const.e**2 * e0_sq) / (4.0 * const.m_e * omega**2)
+    up_ev = up_j / const.e
+
+    # Standard strong-field cutoffs (kinetic energy cutoffs for electrons; total for HHG)
+    hhg_cutoff_ev = ip_ev + 3.17 * up_ev
+    direct_cutoff_ev = 2.0 * up_ev
+    rescattered_cutoff_ev = 10.0 * up_ev  # ~10 U_p max kinetic energy after elastic backscattering
+
+    return {
+        "Up_eV": up_ev,
+        "Up_au": up_j / HARTREE_J,
+        "HHG_cutoff_eV": hhg_cutoff_ev,
+        "HHG_cutoff_au": (hhg_cutoff_ev * const.e) / HARTREE_J,
+        "direct_cutoff_eV": direct_cutoff_ev,
+        "direct_cutoff_au": (direct_cutoff_ev * const.e) / HARTREE_J,
+        "rescattered_cutoff_eV": rescattered_cutoff_ev,
+        "rescattered_cutoff_au": (rescattered_cutoff_ev * const.e) / HARTREE_J,
+    }
 #==========================================================
